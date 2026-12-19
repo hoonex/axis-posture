@@ -1,0 +1,12 @@
+.venv/
+node_modules/
+__pycache__/
+*.log
+test-artifacts/
+.tools/
+target/
+엑시스.exe
+web/build/
+dist/
+build/
+*.exe.WebView2/
