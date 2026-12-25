@@ -3,6 +3,62 @@
 use super::*;
 use crate::store::{self, SessionRecord, AXIS_NAMES, DEFAULT_LIMITS};
 
+/// Exact Gregorian calendar conversion (Howard Hinnant algorithm, days since 1970-01-01).
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let y = (y + i64::from(m <= 2)) as i32;
+    (y, m, d)
+}
+
+fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = i64::from(y) - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = m as u64;
+    let d = d as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Day of week for `days` since 1970-01-01 (0 = Sunday .. 6 = Saturday).
+fn weekday_sun0(days: i64) -> i64 {
+    (days + 4).rem_euclid(7)
+}
+
+fn local_day_kst(unix_secs: u64) -> i64 {
+    ((unix_secs + 9 * 3600) / 86_400) as i64
+}
+
+fn fmt_short_day(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y}.{m:02}.{d:02}")
+}
+
+fn fmt_tiny_day(days: i64) -> String {
+    let (_, m, d) = civil_from_days(days);
+    format!("{m}.{d:02}")
+}
+
+/// Crisp vector calendar glyph (clean outline + binding rings + header rule — zero emoji boxes!).
+fn paint_calendar_icon(p: &Painter, center: Pos2, col: Color32) {
+    let b = box_at(center + vec2(0., 0.8), 13.0, 11.4);
+    p.rect_stroke(b, 2.6, Stroke::new(1.35_f32, col), StrokeKind::Inside);
+    line(p, pos2(b.left() + 1., b.top() + 3.8), pos2(b.right() - 1., b.top() + 3.8), 1.2, col);
+    line(p, pos2(b.left() + 3.4, b.top() - 1.7), pos2(b.left() + 3.4, b.top() + 1.4), 1.35, col);
+    line(p, pos2(b.right() - 3.4, b.top() - 1.7), pos2(b.right() - 3.4, b.top() + 1.4), 1.35, col);
+    dot(p, pos2(b.center().x - 2.3, b.bottom() - 3.3), 1.0, col);
+    dot(p, pos2(b.center().x + 2.3, b.bottom() - 3.3), 1.0, col);
+}
+
 fn session_score(s: &SessionRecord) -> u8 {
     let max_ratio = (0..7)
         .filter(|&i| s.valid_ms[i] > 0)
@@ -127,11 +183,25 @@ impl App {
         let mut y = b.top();
         let quiet = self.settings.quiet_motion || self.capture.is_some();
 
-        // === TOP PERIOD BAR: [오늘 | 최근 7일 | 최근 30일]  +  [기간 설정 ▾] ===
+        // Ensure calendar default month/year is initialized to today (KST)
+        let now = store::now_unix();
+        let day = 86_400u64;
+        let today_day = local_day_kst(now);
+        let (today_y, today_m, _) = civil_from_days(today_day);
+        if self.report_cal_year == 0 {
+            self.report_cal_year = today_y;
+            self.report_cal_month = today_m;
+            self.report_cal_start_day = Some(today_day - 13);
+            self.report_cal_end_day = Some(today_day);
+            self.report_cal_draft_start = Some(today_day - 13);
+            self.report_cal_draft_end = Some(today_day);
+        }
+
+        // === TOP PERIOD BAR: [오늘 | 최근 7일 | 최근 30일]  +  [📅 기간 설정] ===
         let seg_sel = if self.report_period < 3 {
             self.report_period
         } else {
-            3 // none highlighted inside the 3-tab pill when custom period is active
+            3 // none highlighted inside the 3-tab pill when custom calendar range is active
         };
         if let Some(sel) = segment(
             ui,
@@ -147,61 +217,115 @@ impl App {
 
         let custom_active = self.report_period == 3;
         let custom_label = if custom_active {
-            match self.report_custom_days {
-                0 => "기간: 전체 ▼".to_owned(),
-                365 => "기간: 1년 ▼".to_owned(),
-                d => format!("기간: {d}일 ▼"),
+            if self.report_cal_all_time {
+                "전체 기간".to_owned()
+            } else if let (Some(a), Some(b)) = (self.report_cal_start_day, self.report_cal_end_day) {
+                let (lo, hi) = (a.min(b), a.max(b));
+                format!("{}–{}", fmt_tiny_day(lo), fmt_tiny_day(hi))
+            } else {
+                "기간 설정".to_owned()
             }
-        } else if self.report_custom_open {
-            "기간 설정 ▲".to_owned()
         } else {
-            "기간 설정 ▼".to_owned()
+            "기간 설정".to_owned()
         };
-        if btn(
-            ui,
-            "rep_custom_toggle",
-            area(x + 298., y, 122., 36.),
-            &custom_label,
-            custom_active || self.report_custom_open,
-            true,
-            12.5,
-        ) {
+        // Match the neighboring `[오늘 | 최근 7일 | 최근 30일]` segmented pill track & inset active pill + crisp Calendar Icon!
+        let custom_w = if custom_active && !self.report_cal_all_time { 142. } else { 118. };
+        let custom_r = area(x + 298., y, custom_w, 36.);
+        let custom_key = ui.id().with("rep_custom_toggle");
+        let custom_hit = ui
+            .interact(custom_r, custom_key, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let custom_hover = ui
+            .ctx()
+            .animate_bool_with_time(custom_key.with("h"), custom_hit.hovered(), 0.14);
+        let custom_on = custom_active || self.report_custom_open;
+        fill(&p, custom_r, 18., t.seg_track);
+        let inner_r = custom_r.shrink(3.);
+        if custom_on {
+            fill(&p, inner_r, inner_r.height() * 0.5, t.seg_pill);
+        } else if custom_hover > 0.01 {
+            let hcol = if t.dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (18. * custom_hover) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (130. * custom_hover) as u8)
+            };
+            fill(&p, inner_r, inner_r.height() * 0.5, hcol);
+        }
+        let custom_fg = if custom_on {
+            t.teal
+        } else {
+            t.dim.lerp_to_gamma(t.ink, custom_hover)
+        };
+        let lbl_g = p.layout_no_wrap(
+            custom_label,
+            FontId::new(
+                12.5,
+                if custom_on {
+                    FontFamily::Name("Bold".into())
+                } else {
+                    FontFamily::Proportional
+                },
+            ),
+            custom_fg,
+        );
+        let content_w = 18. + lbl_g.size().x;
+        let sx = custom_r.center().x - content_w * 0.5;
+        paint_calendar_icon(&p, pos2(sx + 6.5, custom_r.center().y), custom_fg);
+        p.galley(
+            pos2(sx + 18., custom_r.center().y - lbl_g.size().y * 0.5),
+            lbl_g,
+            custom_fg,
+        );
+        if custom_hit.clicked() {
             self.report_custom_open = !self.report_custom_open;
+            if self.report_custom_open {
+                self.report_cal_ym_mode = false;
+                self.report_cal_draft_start = self.report_cal_start_day;
+                self.report_cal_draft_end = self.report_cal_end_day;
+            }
         }
 
-        let now = store::now_unix();
-        let day = 86_400u64;
-        let cutoff = match self.report_period {
-            0 => now.saturating_sub(day),
-            1 => now.saturating_sub(7 * day),
-            2 => now.saturating_sub(30 * day),
-            _ => {
-                if self.report_custom_days == 0 {
-                    0
-                } else {
-                    now.saturating_sub(self.report_custom_days as u64 * day)
-                }
-            }
-        };
         let filtered: Vec<SessionRecord> = self
             .sessions
             .iter()
-            .filter(|s| cutoff == 0 || s.started_unix == 0 || s.started_unix >= cutoff)
+            .filter(|s| match self.report_period {
+                0 => s.started_unix == 0 || s.started_unix >= now.saturating_sub(day),
+                1 => s.started_unix == 0 || s.started_unix >= now.saturating_sub(7 * day),
+                2 => s.started_unix == 0 || s.started_unix >= now.saturating_sub(30 * day),
+                _ => {
+                    if self.report_cal_all_time {
+                        true
+                    } else if let (Some(a), Some(b)) =
+                        (self.report_cal_start_day, self.report_cal_end_day)
+                    {
+                        let sd = local_day_kst(s.started_unix);
+                        sd >= a.min(b) && sd <= a.max(b)
+                    } else {
+                        true
+                    }
+                }
+            })
             .cloned()
             .collect();
         let period_caption = match self.report_period {
             0 => "오늘 (최근 24시간)".to_owned(),
             1 => "최근 7일 주간 추세".to_owned(),
             2 => "최근 30일 월간 습관".to_owned(),
-            _ => match self.report_custom_days {
-                0 => "전체 누적 기록".to_owned(),
-                365 => "최근 1년 기록".to_owned(),
-                d => format!("최근 {d}일 맞춤 기록"),
-            },
+            _ => {
+                if self.report_cal_all_time {
+                    "전체 누적 기록".to_owned()
+                } else if let (Some(a), Some(b)) =
+                    (self.report_cal_start_day, self.report_cal_end_day)
+                {
+                    format!("{} ~ {}", fmt_short_day(a.min(b)), fmt_short_day(a.max(b)))
+                } else {
+                    "달력 지정 기간".to_owned()
+                }
+            }
         };
         text(
             &p,
-            pos2(x + 436., y + 18.),
+            pos2(custom_r.right() + 14., y + 18.),
             L,
             format!("{period_caption}  ·  세션 {}건", filtered.len()),
             12.5,
@@ -210,37 +334,327 @@ impl App {
         );
         y += 46.;
 
-        // Optional sleek inline custom range picker strip (contains 3일 / 14일 / 90일 / 1년 / 전체!)
-        if self.report_custom_open {
-            let bar = area(x, y, w.min(540.), 42.);
-            card(&p, bar, 16.);
-            label(&p, bar.left() + 16., bar.center().y, "기간 선택", 12.2, t.dim);
-            let opts: [(u32, &str); 5] = [
-                (3, "3일"),
-                (14, "14일"),
-                (90, "90일"),
-                (365, "1년"),
-                (0, "전체"),
-            ];
-            let mut cx = bar.left() + 86.;
-            for (days, lbl) in opts {
-                let sel = self.report_period == 3 && self.report_custom_days == days;
-                if btn(
-                    ui,
-                    ("rep_c_opt", days),
-                    area(cx, bar.center().y - 14., 76., 28.),
-                    lbl,
-                    sel,
-                    true,
-                    12.,
-                ) {
+        // === SPRING-UNFOLDING INTERACTIVE CALENDAR DATE-RANGE PICKER (YEAR / MONTH / RANGE) ===
+        if self.report_custom_open && ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+            self.report_custom_open = false;
+        }
+        let dd_t = if quiet {
+            if self.report_custom_open { 1. } else { 0. }
+        } else {
+            ui.ctx()
+                .animate_bool_with_time(Id::new("rep_cal_spring"), self.report_custom_open, 0.24)
+        };
+        if dd_t > 0.01 {
+            let spring = if self.report_custom_open {
+                let inv = 1. - dd_t;
+                let c1 = 1.50_f32;
+                let c3 = c1 + 1.;
+                (1. + c3 * (-inv).powi(3) + c1 * inv * inv).clamp(0.08, 1.035)
+            } else {
+                dd_t * dd_t * (3. - 2. * dd_t)
+            };
+            let full_w = 304.;
+            let full_h = 316.;
+            let cur_h = (full_h * spring).max(20.);
+            let dd_r = area(custom_r.left(), custom_r.bottom() + 7., full_w, cur_h);
+
+            let mut clicked_inside_dd = false;
+            let mut apply_range = false;
+            let mut pick_all_time = false;
+            let mut session_days = std::collections::HashSet::new();
+            for s in &self.sessions {
+                session_days.insert(local_day_kst(s.started_unix));
+            }
+
+            Area::new(Id::new("rep_custom_calendar_popover"))
+                .order(Order::Foreground)
+                .fixed_pos(dd_r.min)
+                .interactable(self.report_custom_open)
+                .show(ui.ctx(), |ui| {
+                    let (mr, _) = ui.allocate_exact_size(dd_r.size(), Sense::hover());
+                    let dp = ui.painter().with_clip_rect(mr.expand(10.));
+                    fill(
+                        &dp,
+                        mr.translate(vec2(0., 7.)),
+                        20.,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, if t.dark { 118 } else { 30 }),
+                    );
+                    self.glass
+                        .paint_glass(&dp, mr, GlassStyle::floating_bar(20., t.dark));
+                    fill(
+                        &dp,
+                        mr,
+                        20.,
+                        t.card.gamma_multiply(if t.dark { 0.90 } else { 0.93 }),
+                    );
+                    dp.rect_stroke(
+                        mr,
+                        20.,
+                        Stroke::new(
+                            1.0_f32,
+                            if t.dark {
+                                Color32::from_rgba_unmultiplied(148, 163, 184, 52)
+                            } else {
+                                Color32::from_rgba_unmultiplied(15, 23, 42, 24)
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+
+                    let cp = ui.painter().with_clip_rect(mr.shrink(2.));
+                    let ix = mr.left() + 14.;
+                    let iw = mr.width() - 28.;
+                    let hy = mr.top() + 26.;
+
+                    // Header: [«] [‹]  [2026년 12월]  [›] [»]
+                    for (id_s, bx, lbl, act) in [
+                        ("cal_py", ix, "«", 0u8),
+                        ("cal_pm", ix + 30., "‹", 1),
+                        ("cal_nm", mr.right() - 14. - 56., "›", 2),
+                        ("cal_ny", mr.right() - 14. - 26., "»", 3),
+                    ] {
+                        let br = area(bx, hy - 13., 26., 26.);
+                        let h = ui
+                            .interact(br, Id::new(id_s), Sense::click())
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        fill(&cp, br, 13., if h.hovered() { t.btn_hover } else { t.btn_idle });
+                        text(&cp, br.center(), C, lbl, 13.5, t.ink, true);
+                        if h.clicked() {
+                            clicked_inside_dd = true;
+                            match act {
+                                0 => self.report_cal_year -= 1,
+                                1 => {
+                                    if self.report_cal_month == 1 {
+                                        self.report_cal_month = 12;
+                                        self.report_cal_year -= 1;
+                                    } else {
+                                        self.report_cal_month -= 1;
+                                    }
+                                }
+                                2 => {
+                                    if self.report_cal_month == 12 {
+                                        self.report_cal_month = 1;
+                                        self.report_cal_year += 1;
+                                    } else {
+                                        self.report_cal_month += 1;
+                                    }
+                                }
+                                _ => self.report_cal_year += 1,
+                            }
+                        }
+                    }
+
+                    let ym_r = box_at(pos2(mr.center().x, hy), 118., 28.);
+                    let ym_hit = ui
+                        .interact(ym_r, Id::new("cal_ym_toggle"), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if ym_hit.hovered() || self.report_cal_ym_mode {
+                        fill(&cp, ym_r, 14., if self.report_cal_ym_mode { t.teal_soft } else { t.surface });
+                    }
+                    text(
+                        &cp,
+                        ym_r.center(),
+                        C,
+                        format!("{}년 {}월", self.report_cal_year, self.report_cal_month),
+                        13.5,
+                        if self.report_cal_ym_mode || ym_hit.hovered() { t.teal } else { t.ink },
+                        true,
+                    );
+                    if ym_hit.clicked() {
+                        clicked_inside_dd = true;
+                        self.report_cal_ym_mode = !self.report_cal_ym_mode;
+                    }
+
+                    let grid_top = hy + 24.;
+                    if self.report_cal_ym_mode {
+                        // Year + 12-Month Quick Picker Grid
+                        let yr_y = grid_top + 14.;
+                        text(
+                            &cp,
+                            pos2(mr.center().x, yr_y),
+                            C,
+                            format!("{}년 — 월 선택", self.report_cal_year),
+                            12.5,
+                            t.dim,
+                            true,
+                        );
+                        let mg_top = yr_y + 22.;
+                        let cw = (iw - 18.) / 4.;
+                        let ch = 40.;
+                        for m in 1..=12u32 {
+                            let col_i = ((m - 1) % 4) as f32;
+                            let row_i = ((m - 1) / 4) as f32;
+                            let cr = area(ix + col_i * (cw + 6.), mg_top + row_i * (ch + 8.), cw, ch);
+                            let h = ui
+                                .interact(cr, Id::new(("cal_m_btn", m)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            let cur = m == self.report_cal_month;
+                            fill(
+                                &cp,
+                                cr,
+                                11.,
+                                if cur {
+                                    t.teal
+                                } else if h.hovered() {
+                                    t.blue_soft
+                                } else {
+                                    t.surface
+                                },
+                            );
+                            text(
+                                &cp,
+                                cr.center(),
+                                C,
+                                format!("{m}월"),
+                                12.5,
+                                if cur { WHITE } else if h.hovered() { t.blue } else { t.ink },
+                                true,
+                            );
+                            if h.clicked() {
+                                clicked_inside_dd = true;
+                                self.report_cal_month = m;
+                                self.report_cal_ym_mode = false;
+                            }
+                        }
+                    } else {
+                        // 7-Column Weekday Header + 6x7 Day Range Grid
+                        let cell_w = iw / 7.;
+                        let wdays = ["일", "월", "화", "수", "목", "금", "토"];
+                        for (wi, &wd) in wdays.iter().enumerate() {
+                            text(
+                                &cp,
+                                pos2(ix + wi as f32 * cell_w + cell_w * 0.5, grid_top + 6.),
+                                C,
+                                wd,
+                                11.,
+                                if wi == 0 { t.warm.gamma_multiply(0.85) } else { t.mute },
+                                true,
+                            );
+                        }
+
+                        let first_day = days_from_civil(self.report_cal_year, self.report_cal_month, 1);
+                        let start_day = first_day - weekday_sun0(first_day);
+                        let (lo, hi) = match (self.report_cal_draft_start, self.report_cal_draft_end) {
+                            (Some(a), Some(b)) => (Some(a.min(b)), Some(a.max(b))),
+                            (Some(a), None) => (Some(a), Some(a)),
+                            _ => (None, None),
+                        };
+                        let rows_top = grid_top + 20.;
+                        let cell_h = 32.;
+                        for idx in 0..42i64 {
+                            let d = start_day + idx;
+                            let (_, cm, cd) = civil_from_days(d);
+                            let col_i = (idx % 7) as f32;
+                            let row_i = (idx / 7) as f32;
+                            let cr = area(ix + col_i * cell_w, rows_top + row_i * cell_h, cell_w, cell_h);
+                            let is_edge = lo == Some(d) || hi == Some(d);
+                            let in_range = lo.zip(hi).is_some_and(|(a, b)| d > a && d < b);
+                            let is_out = cm != self.report_cal_month;
+                            let is_today = d == today_day;
+
+                            if in_range {
+                                fill(&cp, area(cr.left(), cr.top() + 2., cr.width(), cr.height() - 4.), 0., t.teal_soft);
+                            }
+                            let h = ui
+                                .interact(cr, Id::new(("cal_d", d)), Sense::click())
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if is_edge {
+                                dot(&cp, cr.center(), 14., t.teal);
+                            } else if h.hovered() {
+                                dot(&cp, cr.center(), 14., t.surface);
+                            }
+                            if is_today && !is_edge {
+                                cp.circle_stroke(cr.center(), 13.5, Stroke::new(1.3_f32, t.blue));
+                            }
+                            let fg = if is_edge {
+                                WHITE
+                            } else if in_range {
+                                t.teal
+                            } else if is_today {
+                                t.blue
+                            } else if is_out {
+                                t.mute.gamma_multiply(0.55)
+                            } else {
+                                t.ink
+                            };
+                            text(&cp, cr.center() - vec2(0., 1.), C, format!("{cd}"), 11.8, fg, is_edge || is_today || in_range);
+                            if session_days.contains(&d) {
+                                dot(
+                                    &cp,
+                                    pos2(cr.center().x, cr.bottom() - 4.5),
+                                    2.0,
+                                    if is_edge { WHITE } else { t.blue },
+                                );
+                            }
+                            if h.clicked() {
+                                clicked_inside_dd = true;
+                                match (self.report_cal_draft_start, self.report_cal_draft_end) {
+                                    (Some(_), Some(_)) | (None, _) => {
+                                        self.report_cal_draft_start = Some(d);
+                                        self.report_cal_draft_end = None;
+                                    }
+                                    (Some(a), None) => {
+                                        self.report_cal_draft_start = Some(a.min(d));
+                                        self.report_cal_draft_end = Some(a.max(d));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Footer divider + [전체 기간] + Range label + [적용]
+                    let foot_y = mr.top() + full_h - 46.;
+                    line(&cp, pos2(ix, foot_y), pos2(mr.right() - 14., foot_y), 1., t.divider);
+                    if btn(ui, "cal_all_btn", area(ix, foot_y + 9., 68., 28.), "전체 기간", self.report_cal_all_time && self.report_period == 3, true, 11.2) {
+                        clicked_inside_dd = true;
+                        pick_all_time = true;
+                    }
+                    let range_txt = match (self.report_cal_draft_start, self.report_cal_draft_end) {
+                        (Some(a), Some(b)) => format!("{}–{}", fmt_tiny_day(a.min(b)), fmt_tiny_day(a.max(b))),
+                        (Some(a), None) => format!("{} ~ 종료일", fmt_tiny_day(a)),
+                        _ => "날짜 선택".into(),
+                    };
+                    text(&cp, pos2(ix + 76., foot_y + 23.), L, range_txt, 11.2, t.dim, false);
+                    if btn(ui, "cal_apply_btn", area(mr.right() - 14. - 56., foot_y + 9., 56., 28.), "적용", true, self.report_cal_draft_start.is_some(), 11.8) {
+                        clicked_inside_dd = true;
+                        apply_range = true;
+                    }
+                    if mr.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default())
+                        && ui.input(|i| i.pointer.any_click())
+                    {
+                        clicked_inside_dd = true;
+                    }
+                });
+
+            if pick_all_time {
+                self.report_cal_all_time = true;
+                self.report_period = 3;
+                self.report_custom_open = false;
+            } else if apply_range {
+                if let Some(a) = self.report_cal_draft_start {
+                    let b = self.report_cal_draft_end.unwrap_or(a);
+                    self.report_cal_all_time = false;
+                    self.report_cal_start_day = Some(a.min(b));
+                    self.report_cal_end_day = Some(a.max(b));
                     self.report_period = 3;
-                    self.report_custom_days = days;
                     self.report_custom_open = false;
                 }
-                cx += 84.;
+            } else if self.report_custom_open
+                && !custom_hit.clicked()
+                && !clicked_inside_dd
+                && ui.ctx().input(|i| i.pointer.any_pressed())
+            {
+                if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                    if !dd_r.contains(pos) && !custom_r.contains(pos) {
+                        self.report_custom_open = false;
+                    }
+                }
             }
-            y += 52.;
+
+            if dd_t > 0.01 && dd_t < 0.99 && !quiet {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(16));
+            }
         }
 
         // Aggregate statistics for the selected period

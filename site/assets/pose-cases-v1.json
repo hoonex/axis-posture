@@ -1,0 +1,494 @@
+[
+  {
+    "id": "vertical",
+    "name": "수직 기준",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 0,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.2,
+          0
+        ],
+        "ear_r": [
+          0.07,
+          0.2,
+          0
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 0,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 0,
+      "trunk_deg": 0,
+      "relative_deg": 0,
+      "offset_m": 0,
+      "ratio": 0,
+      "support_xz": null,
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "forward",
+    "name": "머리만 앞쪽",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 1000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.16,
+          0.12
+        ],
+        "ear_r": [
+          0.07,
+          0.16,
+          0.12
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 1000,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 36.87,
+      "trunk_deg": 0,
+      "relative_deg": 36.87,
+      "offset_m": 0.12,
+      "ratio": 0.6,
+      "support_xz": [
+        0,
+        -1
+      ],
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "together",
+    "name": "몸통과 함께 앞쪽",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 2000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.16,
+          0.12
+        ],
+        "ear_r": [
+          0.07,
+          0.16,
+          0.12
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.4,
+          -0.3
+        ],
+        "hip_r": [
+          0.14,
+          -0.4,
+          -0.3
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 2000,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 36.87,
+      "trunk_deg": 36.87,
+      "relative_deg": 0,
+      "offset_m": 0.12,
+      "ratio": 0.6,
+      "support_xz": [
+        0,
+        -1
+      ],
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "diagonal",
+    "name": "오른쪽 앞 대각선",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 3000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          0.002,
+          0.16,
+          0.096
+        ],
+        "ear_r": [
+          0.142,
+          0.16,
+          0.096
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 3000,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 36.87,
+      "trunk_deg": 0,
+      "relative_deg": 36.87,
+      "offset_m": 0.12,
+      "ratio": 0.6,
+      "support_xz": [
+        -0.6,
+        -0.8
+      ],
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "reverse",
+    "name": "왼쪽 뒤 대각선",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 4000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.142,
+          0.16,
+          -0.096
+        ],
+        "ear_r": [
+          -0.002,
+          0.16,
+          -0.096
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 4000,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 36.87,
+      "trunk_deg": 0,
+      "relative_deg": 36.87,
+      "offset_m": 0.12,
+      "ratio": 0.6,
+      "support_xz": [
+        0.6,
+        0.8
+      ],
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "hidden_hips",
+    "name": "골반 가림",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 5000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.16,
+          0.12
+        ],
+        "ear_r": [
+          0.07,
+          0.16,
+          0.12
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": null,
+        "hip_r": null
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 5000,
+      "source": "mock",
+      "state": "partial",
+      "neck_deg": 36.87,
+      "trunk_deg": null,
+      "relative_deg": null,
+      "offset_m": 0.12,
+      "ratio": 0.6,
+      "support_xz": [
+        0,
+        -1
+      ],
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "hidden_ear",
+    "name": "귀 한쪽 가림",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 6000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.16,
+          0.12
+        ],
+        "ear_r": null,
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 6000,
+      "source": "mock",
+      "state": "partial",
+      "neck_deg": null,
+      "trunk_deg": 0,
+      "relative_deg": null,
+      "offset_m": null,
+      "ratio": null,
+      "support_xz": null,
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "lost",
+    "name": "인식 중단",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 7000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": null,
+        "ear_r": null,
+        "shoulder_l": null,
+        "shoulder_r": null,
+        "hip_l": null,
+        "hip_r": null
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 7000,
+      "source": "mock",
+      "state": "lost",
+      "neck_deg": null,
+      "trunk_deg": null,
+      "relative_deg": null,
+      "offset_m": null,
+      "ratio": null,
+      "support_xz": null,
+      "torque_nm": null
+    }
+  },
+  {
+    "id": "resume",
+    "name": "인식 복귀",
+    "frame": {
+      "v": 1,
+      "source": "mock",
+      "t_ms": 8000,
+      "space": "body_m",
+      "scale": "synthetic",
+      "points": {
+        "ear_l": [
+          -0.07,
+          0.2,
+          0
+        ],
+        "ear_r": [
+          0.07,
+          0.2,
+          0
+        ],
+        "shoulder_l": [
+          -0.18,
+          0,
+          0
+        ],
+        "shoulder_r": [
+          0.18,
+          0,
+          0
+        ],
+        "hip_l": [
+          -0.14,
+          -0.5,
+          0
+        ],
+        "hip_r": [
+          0.14,
+          -0.5,
+          0
+        ]
+      },
+      "imu": null
+    },
+    "expected": {
+      "v": 1,
+      "t_ms": 8000,
+      "source": "mock",
+      "state": "ok",
+      "neck_deg": 0,
+      "trunk_deg": 0,
+      "relative_deg": 0,
+      "offset_m": 0,
+      "ratio": 0,
+      "support_xz": null,
+      "torque_nm": null
+    }
+  }
+]

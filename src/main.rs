@@ -259,7 +259,14 @@ struct App {
     report_notice: String,
     report_period: usize,
     report_custom_open: bool,
-    report_custom_days: u32,
+    report_cal_year: i32,
+    report_cal_month: u32,
+    report_cal_ym_mode: bool,
+    report_cal_all_time: bool,
+    report_cal_start_day: Option<i64>,
+    report_cal_end_day: Option<i64>,
+    report_cal_draft_start: Option<i64>,
+    report_cal_draft_end: Option<i64>,
     splash: Splash,
     pending_onboarding: bool,
     help: bool,
@@ -318,6 +325,7 @@ impl App {
                     | "--capture-report"
                     | "--capture-report-today"
                     | "--capture-report-month"
+                    | "--capture-report-dd"
                     | "--capture-dark-home"
                     | "--capture-dark-settings"
                     | "--capture-dark-report"
@@ -377,7 +385,14 @@ impl App {
             report_notice: String::new(),
             report_period: 1,
             report_custom_open: false,
-            report_custom_days: 0,
+            report_cal_year: 0,
+            report_cal_month: 0,
+            report_cal_ym_mode: false,
+            report_cal_all_time: false,
+            report_cal_start_day: None,
+            report_cal_end_day: None,
+            report_cal_draft_start: None,
+            report_cal_draft_end: None,
             splash: Splash::start(show_splash),
             pending_onboarding,
             help: pending_onboarding && !show_splash,

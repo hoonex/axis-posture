@@ -29,7 +29,10 @@ impl App {
             "--capture-tour" => assert!(self.help && self.guide_tab == 0 && self.guide_step == 3),
             "--capture-settings" => assert!(self.settings_open && self.settings_tab == 0),
             "--capture-settings-adv" => assert!(self.settings_open && self.settings_tab == 1),
-            "--capture-report" | "--capture-report-today" | "--capture-report-month" => {
+            "--capture-report"
+            | "--capture-report-today"
+            | "--capture-report-month"
+            | "--capture-report-dd" => {
                 assert!(self.tab == Tab::Reports && !self.sessions.is_empty())
             }
             "--capture-dark-home" => assert!(self.settings.dark_mode && self.tab == Tab::Camera),
@@ -71,6 +74,10 @@ impl App {
                 self.help = true;
                 self.guide_tab = 0;
                 self.guide_step = 2;
+                if name == "--capture-slider-active" {
+                    self.settings.speed_mode = 2;
+                    self.settings.apply_sensitivity_preset(2);
+                }
             }
             "--capture-tour" => {
                 self.tab = Tab::Camera;
@@ -177,14 +184,27 @@ impl App {
                 self.settings.show_outline = true;
                 self.view.snap(63., 7.);
             }
-            "--capture-report" | "--capture-report-today" | "--capture-report-month" => {
+            "--capture-report"
+            | "--capture-report-today"
+            | "--capture-report-month"
+            | "--capture-report-dd" => {
                 self.tab = Tab::Reports;
                 self.live = false;
                 self.report_period = match name {
                     "--capture-report-today" => 0,
                     "--capture-report-month" => 2,
+                    "--capture-report-dd" => 3,
                     _ => 1,
                 };
+                if name == "--capture-report-dd" {
+                    let today = ((store::now_unix() + 9 * 3600) / 86_400) as i64;
+                    self.report_cal_all_time = false;
+                    self.report_cal_start_day = Some(today - 13);
+                    self.report_cal_end_day = Some(today);
+                    self.report_cal_draft_start = Some(today - 13);
+                    self.report_cal_draft_end = Some(today);
+                    self.report_custom_open = true;
+                }
                 self.settings.save_sessions = true;
                 let now = store::now_unix();
                 let day = 86_400u64;

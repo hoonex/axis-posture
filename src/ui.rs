@@ -773,19 +773,8 @@ impl App {
                     if self.settings_open {
                         if btn(
                             ui,
-                            "set_page_done",
-                            area(w - pad - 104., title_y - 18., 104., 36.),
-                            "완료",
-                            true,
-                            true,
-                            13.5,
-                        ) {
-                            self.settings_open = false;
-                        }
-                        if btn(
-                            ui,
                             "set_page_wiz",
-                            area(w - pad - 258., title_y - 18., 144., 36.),
+                            area(w - pad - 152., title_y - 18., 152., 36.),
                             "초기 설정 다시 하기",
                             false,
                             true,
@@ -1183,8 +1172,8 @@ impl App {
             self.splash.replay();
         }
 
-        // Center: REAL Native OpenGL Liquid Glass Floating Navigation Capsule!
-        let nav_w = 324_f32.min((w - 500.).max(256.));
+        // Center: REAL Native OpenGL Liquid Glass Floating Navigation Capsule (`실시간 측정 | 자세 리포트 | 설정`)
+        let nav_w = 318_f32.min((w - 460.).max(256.));
         let nav_x = (w * 0.5 - nav_w * 0.5).max(brand_r.right() + 10.);
         let nav_r = area(nav_x, 14., nav_w, 42.);
         let nav_drag = ui.interact(nav_r, Id::new("nav_capsule_slide"), Sense::click_and_drag());
@@ -1205,34 +1194,58 @@ impl App {
         nav_style.press_depth = nav_press * 0.7;
         self.glass.paint_glass(&p, nav_r, nav_style);
 
-        let tabs = [
-            (Tab::Camera, "실시간 측정"),
-            (Tab::Reports, "자세 리포트"),
-            (Tab::Examples, "체험 · 비교"),
-        ];
-        let active_idx = match self.tab {
-            Tab::Camera => 0usize,
-            Tab::Reports => 1,
-            Tab::Examples => 2,
+        let nav_labels = ["실시간 측정", "자세 리포트", "설정"];
+        let active_idx: Option<usize> = if self.settings_open {
+            Some(2)
+        } else {
+            match self.tab {
+                Tab::Camera => Some(0),
+                Tab::Reports => Some(1),
+                Tab::Examples => None,
+            }
         };
         let slot_w = (nav_r.width() - 8.) / 3.;
+
+        let pick_nav = |this: &mut Self, idx: usize| match idx {
+            0 => {
+                if this.settings_open {
+                    this.settings_open = false;
+                    this.tab_switched_at = std::time::Instant::now();
+                }
+                this.select_tab(&ctx, Tab::Camera);
+            }
+            1 => {
+                if this.settings_open {
+                    this.settings_open = false;
+                    this.tab_switched_at = std::time::Instant::now();
+                }
+                this.select_tab(&ctx, Tab::Reports);
+            }
+            _ => {
+                if !this.settings_open {
+                    this.settings_open = true;
+                    this.tab_switched_at = std::time::Instant::now();
+                }
+            }
+        };
 
         if nav_drag.dragged() {
             if let Some(pos) = nav_drag.interact_pointer_pos() {
                 let idx = (((pos.x - (nav_r.left() + 4.)) / slot_w).floor() as isize).clamp(0, 2) as usize;
-                if idx != active_idx || self.settings_open {
-                    self.settings_open = false;
-                    self.select_tab(&ctx, tabs[idx].0);
+                if active_idx != Some(idx) {
+                    pick_nav(self, idx);
                 }
             }
         }
 
-        let glide = ctx.animate_value_with_time(Id::new("nav-glide-v5"), active_idx as f32, 0.24);
-        let nav_moving = nav_drag.is_pointer_button_down_on()
-            || nav_drag.dragged()
-            || (glide - active_idx as f32).abs() > 0.015;
+        let target_glide = active_idx.unwrap_or(0) as f32;
+        let glide = ctx.animate_value_with_time(Id::new("nav-glide-v6"), target_glide, 0.24);
+        let nav_moving = active_idx.is_some()
+            && (nav_drag.is_pointer_button_down_on()
+                || nav_drag.dragged()
+                || (glide - target_glide).abs() > 0.015);
         let nav_morph = ctx.animate_bool_with_time(Id::new("nav_pill_liq"), nav_moving, 0.13);
-        let stretch = (glide - active_idx as f32).abs().min(1.) * 12.;
+        let stretch = (glide - target_glide).abs().min(1.) * 12.;
         let pill = area(
             nav_r.left() + 4. + glide * slot_w,
             nav_r.top() + 4.,
@@ -1241,17 +1254,17 @@ impl App {
         )
         .expand2(vec2(stretch * 0.5 + nav_morph * 5., nav_morph * 3.5));
 
-        if !self.settings_open && nav_morph <= 0.015 {
+        if active_idx.is_some() && nav_morph <= 0.015 {
             let static_pill = pill.intersect(nav_r.shrink(3.));
             fill(&p, static_pill, 17., t.teal);
         }
 
-        for (i, (tab, title)) in tabs.into_iter().enumerate() {
+        for (i, title) in nav_labels.into_iter().enumerate() {
             let r = area(nav_r.left() + 4. + i as f32 * slot_w, nav_r.top() + 4., slot_w, nav_r.height() - 8.);
             let hit = ui
                 .interact(r, Id::new(("nav", i)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            let active = !self.settings_open && self.tab == tab;
+            let active = active_idx == Some(i);
             if hit.hovered() && !active {
                 fill(
                     &p,
@@ -1274,20 +1287,17 @@ impl App {
                     WHITE
                 } else if active {
                     t.teal
-                } else if i == 2 {
-                    t.dim
                 } else {
                     t.ink
                 },
                 true,
             );
             if hit.clicked() {
-                self.settings_open = false;
-                self.select_tab(&ctx, tab);
+                pick_nav(self, i);
             }
         }
 
-        if !self.settings_open && nav_morph > 0.015 {
+        if active_idx.is_some() && nav_morph > 0.015 {
             self.glass.paint_glass(
                 &p,
                 pill,
@@ -1297,7 +1307,9 @@ impl App {
         }
 
         // Window drag zones (both left and right of floating nav capsule!)
-        let right_pill = area(w - pad - 270., 16., 270., 38.);
+        // Exact concentric pill geometry: height=38 (R=19), hover circle r=15.5 -> uniform 3.5px margin
+        // around BOTH leftmost (center=left+19) and rightmost close button (center=right-19)!
+        let right_pill = area(w - pad - 228., 16., 228., 38.);
         let maximize = || {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(
                 !ctx.input(|i| i.viewport().maximized.unwrap_or(false)),
@@ -1317,21 +1329,22 @@ impl App {
             }
         }
 
-        // Right: REAL Native OpenGL Liquid Glass Utility & Window Control Pill (with rotating Sun/Moon toggle!)
+        // Right: REAL Native OpenGL Liquid Glass Utility & Window Control Pill (6 clean concentric icons!)
         self.glass
             .paint_glass(&p, right_pill, GlassStyle::floating_bar(19., t.dark));
 
         let moon_t = ctx.animate_bool_with_time(Id::new("axis_moon_morph"), t.dark, 0.34);
 
-        for i in 0..7 {
-            let extra_gap = if i >= 4 { 8. } else { 0. };
-            let r = area(right_pill.left() + 6. + i as f32 * 36. + extra_gap, right_pill.top() + 3., 32., 32.);
+        for i in 0..6 {
+            let extra_gap = if i >= 3 { 10. } else { 0. };
+            let cx = right_pill.left() + 19. + i as f32 * 36. + extra_gap;
+            let r = box_at(pos2(cx, right_pill.center().y), 32., 32.);
             let hit = ui
                 .interact(r, Id::new(("window", i)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             let c = r.center();
-            let is_close = i == 6;
-            let active_util = (i == 1 && self.settings_open) || (i == 2 && self.help);
+            let is_close = i == 5;
+            let active_util = i == 1 && self.help;
             let hov = ctx.animate_bool_with_time(Id::new(("win_h", i)), hit.hovered(), 0.12);
             let col = if is_close && hit.hovered() {
                 WHITE
@@ -1356,11 +1369,12 @@ impl App {
                 };
                 dot(&p, c, 15.5, bg);
             }
-            if i == 3 {
+            if i == 2 {
+                let div_x = right_pill.left() + 114.;
                 line(
                     &p,
-                    pos2(r.right() + 5., c.y - 7.),
-                    pos2(r.right() + 5., c.y + 7.),
+                    pos2(div_x, c.y - 7.),
+                    pos2(div_x, c.y + 7.),
                     1.,
                     t.divider,
                 );
@@ -1380,35 +1394,48 @@ impl App {
                         }
                     } else {
                         let mf = (moon_t - 0.5) * 2.;
-                        // Sleek vector crescent moon + subtle star sparkle
-                        let mut arc = Vec::with_capacity(20);
-                        for k in 0..=18 {
-                            let a = -0.75 + (k as f32 / 18.) * 4.45 + (1. - mf) * 0.5;
-                            arc.push(c + vec2(a.cos(), a.sin()) * 6.2);
+                        // Exact analytical two-circle SF-Symbols crescent moon (zero mismatched seams!)
+                        let big_r = 6.7_f32;
+                        let cut_r = 5.35_f32;
+                        let off_d = 3.15_f32;
+                        let dist = off_d * std::f32::consts::SQRT_2;
+                        let phi = -std::f32::consts::FRAC_PI_4 + (1. - mf) * 0.45;
+                        let cut_c = c + vec2(phi.cos(), phi.sin()) * dist;
+                        let alpha = ((big_r * big_r + dist * dist - cut_r * cut_r)
+                            / (2. * big_r * dist))
+                            .clamp(-1., 1.)
+                            .acos();
+                        let beta = ((cut_r * cut_r + dist * dist - big_r * big_r)
+                            / (2. * cut_r * dist))
+                            .clamp(-1., 1.)
+                            .acos();
+
+                        let mut pts = Vec::with_capacity(38);
+                        // Outer arc clockwise from right tip to top tip
+                        let a0 = phi + alpha;
+                        let a1 = phi + std::f32::consts::TAU - alpha;
+                        for k in 0..=20 {
+                            let a = a0 + (a1 - a0) * (k as f32 / 20.);
+                            pts.push(c + vec2(a.cos(), a.sin()) * big_r);
                         }
-                        stroke(&p, arc, 1.75, col);
-                        // Inner crescent curve
-                        let mut inner_arc = Vec::with_capacity(14);
-                        for k in 0..=12 {
-                            let a = 1.85 - (k as f32 / 12.) * 2.15;
-                            inner_arc.push(c + vec2(2.6, -2.2) + vec2(a.cos(), a.sin()) * 4.4);
+                        // Inner concave arc returning cleanly from top tip back to right tip
+                        let b0 = phi + std::f32::consts::PI + beta;
+                        let b1 = phi + std::f32::consts::PI - beta;
+                        for k in 1..16 {
+                            let a = b0 + (b1 - b0) * (k as f32 / 16.);
+                            pts.push(cut_c + vec2(a.cos(), a.sin()) * cut_r);
                         }
-                        stroke(&p, inner_arc, 1.45, col);
-                        dot(&p, c + vec2(4.6, -4.6), 1.3 * mf, col);
+                        p.add(Shape::Path(egui::epaint::PathShape::closed_line(
+                            pts,
+                            Stroke::new(1.55_f32, col),
+                        )));
                     }
                 }
                 1 => {
-                    for (dy, kx) in [(-4.0, -2.5), (4.0, 2.5)] {
-                        line(&p, c + vec2(-6.5, dy), c + vec2(kx - 2.4, dy), 1.5, col);
-                        line(&p, c + vec2(kx + 2.4, dy), c + vec2(6.5, dy), 1.5, col);
-                        p.circle_stroke(c + vec2(kx, dy), 2.3, st);
-                    }
-                }
-                2 => {
                     p.circle_stroke(c, 7.5, st);
                     text(&p, c, C, "?", 12., col, true);
                 }
-                3 => {
+                2 => {
                     for x in [-1., 1.] {
                         for y in [-1., 1.] {
                             stroke(
@@ -1424,8 +1451,8 @@ impl App {
                         }
                     }
                 }
-                4 => line(&p, c - vec2(5.5, 0.), c + vec2(5.5, 0.), 1.5, col),
-                5 => {
+                3 => line(&p, c - vec2(5.5, 0.), c + vec2(5.5, 0.), 1.5, col),
+                4 => {
                     p.rect_stroke(box_at(c, 10., 10.), 2.5, st, StrokeKind::Inside);
                 }
                 _ => {
@@ -1448,7 +1475,6 @@ impl App {
                 .on_hover_text(
                     [
                         theme_tip,
-                        "간편 설정 · 3D 넛지",
                         "초기 설정 · 사용 가이드",
                         "전체 화면",
                         "최소화",
@@ -1460,17 +1486,16 @@ impl App {
             {
                 match i {
                     0 => self.toggle_theme(&ctx, c),
-                    1 => self.settings_open = !self.settings_open,
-                    2 => {
+                    1 => {
                         self.guide_tab = 0;
                         self.guide_step = 0;
                         self.help = true;
                     }
-                    3 => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
+                    2 => ctx.send_viewport_cmd(ViewportCommand::Fullscreen(
                         !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
                     )),
-                    4 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                    5 => maximize(),
+                    3 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    4 => maximize(),
                     _ => {
                         if self.settings.background_run && self.feed.running && !self.isolated() {
                             self.enter_background(true);

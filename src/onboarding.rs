@@ -42,7 +42,8 @@ fn apple_liquid_slider(
     let t = th();
     let count = stops.len().max(2);
     let track_h = 6.;
-    let pad_x = 26.;
+    // Inset track so resting (44px) and moving Liquid Glass (60-70px) thumbs sit dead-center on BOTH end dots!
+    let pad_x = 30.;
     let track_y = r.top() + 18.;
     let track_r = area(
         r.left() + pad_x,
@@ -61,25 +62,30 @@ fn apple_liquid_slider(
     let active = hit.is_pointer_button_down_on() || hit.dragged();
     let mut live_u: Option<f32> = None;
 
-    if (hit.clicked() || hit.dragged()) && hit.interact_pointer_pos().is_some() {
-        let px = hit.interact_pointer_pos().unwrap().x;
-        let u = ((px - track_r.left()) / track_r.width().max(1.)).clamp(0., 1.);
-        live_u = Some(u);
-        let idx = (u * (count - 1) as f32).round() as usize;
-        if idx != selected {
-            next_choice = Some(idx);
+    if active || hit.clicked() {
+        if let Some(pt) = hit
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+        {
+            let u = ((pt.x - track_r.left()) / track_r.width().max(1.)).clamp(0., 1.);
+            live_u = Some(u);
+            let idx = (u * (count - 1) as f32).round() as usize;
+            if idx != selected {
+                next_choice = Some(idx);
+            }
         }
     }
 
-    // Velocity-aware iOS 26 capsule stretch & directional inertia
+    // Velocity-aware iOS 26 capsule stretch & directional inertia.
+    // Always sync `key.with("u")` (with 0s duration while dragging) so releasing mid-track
+    // glides smoothly from the exact release point instead of jumping back to the prior dot!
     let shown_idx = next_choice.unwrap_or(selected).min(count - 1);
     let target_u = live_u.unwrap_or(shown_idx as f32 / (count - 1) as f32);
-    let anim_u = if quiet || active {
-        target_u
-    } else {
-        ui.ctx()
-            .animate_value_with_time(key.with("u"), target_u, 0.24)
-    };
+    let anim_u = ui.ctx().animate_value_with_time(
+        key.with("u"),
+        target_u,
+        if quiet || active { 0.0 } else { 0.22 },
+    );
 
     let prev_u: f32 = ui
         .ctx()
@@ -130,13 +136,15 @@ fn apple_liquid_slider(
             Color32::from_rgba_unmultiplied(15, 23, 42, 24)
         },
     );
-    let fill_w = (track_r.width() * anim_u).max(track_h);
-    fill(
-        &p,
-        area(track_r.left(), track_r.top(), fill_w, track_h),
-        3.,
-        accent,
-    );
+    if anim_u > 0.002 {
+        let fill_w = track_r.width() * anim_u;
+        fill(
+            &p,
+            area(track_r.left(), track_r.top(), fill_w, track_h),
+            3.,
+            accent,
+        );
+    }
 
     for i in 0..count {
         let su = i as f32 / (count - 1) as f32;
@@ -157,30 +165,16 @@ fn apple_liquid_slider(
         );
     }
 
-    // 2. Clickable stop labels cleanly spaced below even the inflated 32px moving droplet
+    // 2. Clickable stop labels centered directly under every stop dot (including both endpoints!)
     let label_y = track_y + 32.;
     for (i, &lbl) in stops.iter().enumerate() {
         let su = i as f32 / (count - 1) as f32;
         let sx = track_r.left() + su * track_r.width();
-        let align = if i == 0 {
-            L
-        } else if i == count - 1 {
-            R
-        } else {
-            C
-        };
-        let lx = if i == 0 {
-            track_r.left() - 4.
-        } else if i == count - 1 {
-            track_r.right() + 4.
-        } else {
-            sx
-        };
         let is_sel = i == shown_idx;
         text(
             &p,
-            pos2(lx, label_y),
-            align,
+            pos2(sx, label_y),
+            C,
             lbl,
             11.4,
             if is_sel { accent } else { t.dim },
@@ -202,10 +196,11 @@ fn apple_liquid_slider(
     //    - At rest (`morph <= 0.015`): plump solid capsule (`44x24`), zero Liquid Glass!
     //    - While grabbed/moving (`morph > 0.015`): blooms larger (`44x24 -> 60..72 x 32`) and morphs
     //      smoothly into crystal-clear magnifying Liquid Glass refracting the track & enlarged dots!
+    //    - Clamped strictly to `track_r.left()..=track_r.right()` so the thumb reaches dead-center on BOTH end dots!
     let thumb_w = 44. + morph * 16. + stretch;
     let thumb_h = 24. + morph * 8.;
     let thumb_x = (track_r.left() + anim_u * track_r.width() + shift)
-        .clamp(track_r.left() + thumb_w * 0.25, track_r.right() - thumb_w * 0.25);
+        .clamp(track_r.left(), track_r.right());
     let thumb_r = box_at(pos2(thumb_x, track_y), thumb_w, thumb_h);
 
     if morph <= 0.015 {
@@ -499,88 +494,118 @@ pub(super) fn corner_picker(ui: &mut Ui, r: Rect, id: &str, corner: &mut u8) -> 
         if t.dark { rgb(0x475569) } else { rgb(0xbdc9d8) },
     );
 
-    // Outer sleek dark bezel + subtle outer aluminum shell edge + top-center webcam dot
+    // Concentric smooth outer aluminum shell + dark bezel + rounded 16:9 screen (ZERO square corners!)
+    let bezel = (mon_w * 0.017).clamp(5.5, 8.5);
+    let outer_r = 16.0_f32;
+    let screen_r = (outer_r - bezel).max(8.5);
+    let screen_ru = screen_r.round() as u8;
     fill(
         &p,
-        mon.expand(1.2),
-        14.5,
-        if t.dark { rgb(0x475569) } else { rgb(0xd0dae6) },
+        mon.expand(1.5),
+        outer_r + 1.5,
+        if t.dark { rgb(0x475569) } else { rgb(0xc8d4e3) },
     );
-    fill(&p, mon, 13.5, if t.dark { rgb(0x0b101b) } else { rgb(0x18212f) });
-    let bezel = (mon_w * 0.017).clamp(5.5, 8.5);
+    fill(&p, mon, outer_r, if t.dark { rgb(0x0b101b) } else { rgb(0x18212f) });
     let screen = mon.shrink(bezel);
-    dot(&p, pos2(mon.center().x, mon.top() + bezel * 0.52), 1.5, rgb(0x475569));
+    dot(&p, pos2(mon.center().x, mon.top() + bezel * 0.50), 1.5, rgb(0x475569));
 
-    // Luminous daylight OR midnight aurora desktop wallpaper inside exact 16:9 screen
+    // Distinct, layered desktop wallpaper (clearly separates wallpaper -> app window -> corner slots!)
     if t.dark {
-        gradient_pill(&p, screen, 7.5, &[rgb(0x0d242a), rgb(0x111f38), rgb(0x1a1733)]);
+        gradient_pill(&p, screen, screen_r, &[rgb(0x0f323a), rgb(0x15284a), rgb(0x241f48)]);
     } else {
-        gradient_pill(&p, screen, 7.5, &[rgb(0xe0f5f4), rgb(0xe3eeff), rgb(0xede9fb)]);
+        gradient_pill(&p, screen, screen_r, &[rgb(0xb8e3e2), rgb(0xbfd8fa), rgb(0xd4cdf7)]);
     }
 
-    // Realistic slim top OS menu bar
-    let menu_h = (screen.height() * 0.068).clamp(11., 16.);
+    // Realistic slim top OS menu bar with TOP-ONLY rounded corners matching `screen`!
+    let menu_h = (screen.height() * 0.070).clamp(12., 16.);
     let menu_r = area(screen.left(), screen.top(), screen.width(), menu_h);
-    fill(
-        &p,
+    p.rect_filled(
         menu_r,
-        0.,
+        CornerRadius {
+            nw: screen_ru,
+            ne: screen_ru,
+            sw: 0,
+            se: 0,
+        },
         if t.dark {
-            Color32::from_rgba_unmultiplied(15, 23, 42, 185)
+            Color32::from_rgba_unmultiplied(15, 23, 42, 200)
         } else {
-            Color32::from_white_alpha(150)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 196)
         },
     );
-    dot(&p, pos2(menu_r.left() + 10., menu_r.center().y), 2.1, rgb(0x64748b));
+    dot(&p, pos2(menu_r.left() + 12., menu_r.center().y), 2.1, rgb(0x64748b));
     fill(
         &p,
-        area(menu_r.right() - 28., menu_r.center().y - 1.8, 18., 3.6),
+        area(menu_r.right() - 30., menu_r.center().y - 1.8, 18., 3.6),
         1.8,
         rgb(0x94a3b8),
     );
 
-    // Realistic centered desktop app window (sidebar + skeleton rows, cleanly framed between corners)
+    // Realistic centered desktop app window with soft drop shadow & crisp separation from wallpaper
     let doc = area(
-        screen.left() + screen.width() * 0.22,
+        screen.left() + screen.width() * 0.23,
         screen.top() + menu_h + screen.height() * 0.14,
-        screen.width() * 0.56,
-        screen.height() * 0.62,
+        screen.width() * 0.54,
+        screen.height() * 0.61,
+    );
+    fill(
+        &p,
+        doc.translate(vec2(0., 3.)),
+        8.,
+        Color32::from_rgba_unmultiplied(15, 23, 42, if t.dark { 96 } else { 28 }),
     );
     fill(
         &p,
         doc,
-        7.,
+        8.,
         if t.dark {
-            Color32::from_rgba_unmultiplied(24, 33, 50, 228)
+            Color32::from_rgba_unmultiplied(24, 34, 52, 240)
         } else {
-            Color32::from_white_alpha(220)
+            Color32::from_rgba_unmultiplied(250, 252, 255, 246)
         },
     );
-    let side_w = (doc.width() * 0.24).clamp(24., 56.);
-    fill(
-        &p,
+    let side_w = (doc.width() * 0.25).clamp(24., 54.);
+    p.rect_filled(
         area(doc.left(), doc.top(), side_w, doc.height()),
-        7.,
-        if t.dark {
-            Color32::from_rgba_unmultiplied(17, 24, 39, 210)
-        } else {
-            Color32::from_rgba_unmultiplied(234, 241, 249, 180)
+        CornerRadius {
+            nw: 8,
+            ne: 0,
+            sw: 8,
+            se: 0,
         },
+        if t.dark {
+            Color32::from_rgba_unmultiplied(16, 23, 37, 235)
+        } else {
+            rgb(0xe4edf7)
+        },
+    );
+    p.rect_stroke(
+        doc,
+        8.,
+        Stroke::new(
+            1.0_f32,
+            if t.dark {
+                Color32::from_rgba_unmultiplied(148, 163, 184, 42)
+            } else {
+                Color32::from_rgba_unmultiplied(15, 23, 42, 26)
+            },
+        ),
+        StrokeKind::Inside,
     );
     for (k, c) in [t.warm, t.amber, t.teal].into_iter().enumerate() {
         dot(
             &p,
             pos2(doc.left() + 9. + k as f32 * 7.2, doc.top() + 8.5),
-            2.0,
-            c.gamma_multiply(0.85),
+            2.1,
+            c.gamma_multiply(0.9),
         );
     }
     if doc.height() > 70. {
         let cx = doc.left() + side_w + 12.;
         let cw = (doc.right() - 12. - cx).max(20.);
-        let bar_a = if t.dark { rgb(0x334155) } else { rgb(0xd7e3f0) };
-        let bar_b = if t.dark { rgb(0x243146) } else { rgb(0xe7eef6) };
-        fill(&p, area(cx, doc.top() + 16., cw * 0.45, 6.5), 3.2, bar_a);
+        let bar_a = if t.dark { rgb(0x3b4d68) } else { rgb(0xcbd9ea) };
+        let bar_b = if t.dark { rgb(0x28364d) } else { rgb(0xdee7f3) };
+        fill(&p, area(cx, doc.top() + 16., cw * 0.48, 6.5), 3.2, bar_a);
         fill(&p, area(cx, doc.top() + 30., cw * 0.86, 4.5), 2.2, bar_b);
         fill(&p, area(cx, doc.top() + 40., cw * 0.72, 4.5), 2.2, bar_b);
         fill(&p, area(cx, doc.top() + 50., cw * 0.58, 4.5), 2.2, bar_b);
@@ -588,15 +613,15 @@ pub(super) fn corner_picker(ui: &mut Ui, r: Rect, id: &str, corner: &mut u8) -> 
 
     // Floating desktop dock at bottom
     let dock_w = (screen.width() * 0.24).clamp(62., 104.);
-    let dock = area(screen.center().x - dock_w * 0.5, screen.bottom() - 12., dock_w, 9.);
+    let dock = area(screen.center().x - dock_w * 0.5, screen.bottom() - 13., dock_w, 9.5);
     fill(
         &p,
         dock,
-        4.5,
+        4.75,
         if t.dark {
-            Color32::from_rgba_unmultiplied(30, 41, 59, 225)
+            Color32::from_rgba_unmultiplied(30, 41, 59, 235)
         } else {
-            Color32::from_white_alpha(215)
+            Color32::from_rgba_unmultiplied(255, 255, 255, 235)
         },
     );
     for (k, c) in [t.teal, t.blue, t.indigo, t.warm].into_iter().enumerate() {
@@ -625,12 +650,12 @@ pub(super) fn corner_picker(ui: &mut Ui, r: Rect, id: &str, corner: &mut u8) -> 
         if selected {
             fill(
                 &p,
-                sr.translate(vec2(0., 2.)),
+                sr.translate(vec2(0., 2.5)),
                 11.,
-                Color32::from_rgba_unmultiplied(0, 0, 0, if t.dark { 70 } else { 22 }),
+                Color32::from_rgba_unmultiplied(15, 23, 42, if t.dark { 85 } else { 32 }),
             );
             fill(&p, sr, 11., t.card);
-            p.rect_stroke(sr, 11., Stroke::new(1.8_f32, t.teal), StrokeKind::Inside);
+            p.rect_stroke(sr, 11., Stroke::new(1.9_f32, t.teal), StrokeKind::Inside);
             let show_mini = sr.height() >= 48.;
             let ty = if show_mini { sr.top() + 17. } else { sr.center().y };
             dot(&p, pos2(sr.left() + 14., ty), 5.0, t.teal_soft);
@@ -667,16 +692,31 @@ pub(super) fn corner_picker(ui: &mut Ui, r: Rect, id: &str, corner: &mut u8) -> 
         } else {
             let bg = if t.dark {
                 if hit.hovered() {
-                    Color32::from_rgba_unmultiplied(38, 52, 76, 224)
+                    Color32::from_rgba_unmultiplied(36, 51, 76, 232)
                 } else {
-                    Color32::from_rgba_unmultiplied(24, 34, 52, 165)
+                    Color32::from_rgba_unmultiplied(20, 30, 48, 196)
                 }
             } else if hit.hovered() {
-                Color32::from_white_alpha(232)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 244)
             } else {
-                Color32::from_white_alpha(142)
+                Color32::from_rgba_unmultiplied(240, 246, 254, 212)
             };
             fill(&p, sr, 11., bg);
+            p.rect_stroke(
+                sr,
+                11.,
+                Stroke::new(
+                    1.0_f32,
+                    if hit.hovered() {
+                        t.blue.gamma_multiply(0.7)
+                    } else if t.dark {
+                        Color32::from_rgba_unmultiplied(148, 163, 184, 58)
+                    } else {
+                        Color32::from_rgba_unmultiplied(100, 116, 139, 76)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
             text(
                 &p,
                 sr.center(),
@@ -1245,7 +1285,7 @@ impl App {
                             &p,
                             note_r.left() + 34.,
                             note_r.center().y - 9.,
-                            "모든 설정은 언제든 오른쪽 위 설정 페이지에서 바로 바꿀 수 있어요",
+                            "모든 설정은 언제든 상단 '설정' 탭에서 바로 바꿀 수 있어요",
                             13.,
                             t.ink,
                         );
