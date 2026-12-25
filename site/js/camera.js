@@ -113,7 +113,7 @@ export class WebCameraEngine {
     if (vis[2] && vis[3]) {
       const sL = p(11), sR = p(12);
       const sMid = [(sL[0] + sR[0]) * 0.5, (sL[1] + sR[1]) * 0.5, (sL[2] + sR[2]) * 0.5];
-      const sVec = [sR[0] - sL[0], sR[1] - sL[1], sR[2] - sL[2]];
+      const sVec = [sL[0] - sR[0], sL[1] - sR[1], sL[2] - sR[2]];
       const sLen = Math.hypot(...sVec) || 1;
       shoulders = [sVec[0] / sLen, sVec[1] / sLen, sVec[2] / sLen];
 
@@ -125,7 +125,7 @@ export class WebCameraEngine {
         const scale = 0.2 / nLen;
         neck = [rawNeck[0] * scale, Math.max(0.05, rawNeck[1] * scale), rawNeck[2] * scale];
 
-        const eVec = [eR[0] - eL[0], eR[1] - eL[1], eR[2] - eL[2]];
+        const eVec = [eL[0] - eR[0], eL[1] - eR[1], eL[2] - eR[2]];
         const eLen = Math.hypot(...eVec) || 1;
         eyes = [eVec[0] / eLen, eVec[1] / eLen, eVec[2] / eLen];
         if ((lm[0]?.visibility ?? 0) >= 0.55) {

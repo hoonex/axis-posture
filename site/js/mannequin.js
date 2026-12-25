@@ -89,15 +89,47 @@ function leverGain(vec) {
 }
 
 export function poseFromSample(sample, nodOverride = null) {
-  const neck = sample.neck || null;
-  const trunk = sample.trunk || null;
-  const shoulders = sample.shoulders || [1, 0, 0];
-  const eyes = sample.eyes || [1, 0, 0];
-  const pitch = nodOverride !== null ? nodOverride : (sample.pitch ?? 0);
+  let neck = sample?.neck || null;
+  let trunk = sample?.trunk || null;
+  let shoulders = sample?.shoulders || [1, 0, 0];
+  let eyes = sample?.eyes || [1, 0, 0];
+
+  // Support native Axis `pose-cases-v1.json` format (`frame.points`: ear_l/r, shoulder_l/r, hip_l/r)
+  const pts = sample?.frame?.points;
+  if (pts) {
+    const pt = (k) => {
+      const v = pts[k];
+      return Array.isArray(v) && v.length >= 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ? [-v[0], v[1], v[2]]
+        : null;
+    };
+    const el = pt('ear_l'), er = pt('ear_r');
+    const sl = pt('shoulder_l'), sr = pt('shoulder_r');
+    const hl = pt('hip_l'), hr = pt('hip_r');
+    const mid = (a, b) => (a && b ? [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5] : null);
+    const across = (a, b) => {
+      if (!a || !b) return null;
+      const d = V3.sub(a, b);
+      return V3.len(d) > 1e-5 ? V3.norm(d) : null;
+    };
+    const eMid = mid(el, er);
+    const sMid = mid(sl, sr);
+    const hMid = mid(hl, hr);
+    const rawNeck = eMid && sMid ? V3.sub(eMid, sMid) : null;
+    const rawTrunk = sMid && hMid ? V3.sub(sMid, hMid) : null;
+    neck = rawNeck && V3.len(rawNeck) > 1e-5 ? rawNeck : null;
+    trunk = rawTrunk && V3.len(rawTrunk) > 1e-5 ? rawTrunk : null;
+    shoulders = across(sl, sr) || [1, 0, 0];
+    eyes = across(el, er) || [1, 0, 0];
+  }
+
+  const pitch = nodOverride !== null ? nodOverride : (sample?.pitch ?? sample?.frame?.imu?.pitch ?? 0);
   const neckDeg = neck ? (Math.atan2(Math.hypot(neck[0], neck[2]), Math.max(neck[1], 1e-4)) * 180) / Math.PI : null;
   const trunkDeg = trunk ? (Math.atan2(Math.hypot(trunk[0], trunk[2]), Math.max(trunk[1], 1e-4)) * 180) / Math.PI : null;
   const tiltDeg = (Math.atan2(shoulders[1], Math.hypot(shoulders[0], shoulders[2])) * 180) / Math.PI;
   return {
+    id: sample?.id || null,
+    name: sample?.name || null,
     neck,
     trunk,
     shoulders,
