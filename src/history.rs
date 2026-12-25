@@ -3,12 +3,20 @@ use std::collections::VecDeque;
 
 pub const WINDOW: u64 = 60_000;
 const STEP: u64 = 100;
-const GAP: u64 = 300;
+
+pub fn gap(hz: u64) -> u64 {
+    if hz <= 2 {
+        750
+    } else {
+        300
+    }
+}
 
 // Store only the computed relative pose. Frames, JPEGs and camera packets
 // must never enter the review buffer.
 pub struct Point {
     pub t: u64,
+    pub gap: u64,
     pub pose: Pose,
     pub breaks: [bool; 3],
 }
@@ -24,7 +32,11 @@ pub struct History {
     breaks: [bool; 3],
 }
 impl History {
+    #[allow(dead_code)]
     pub fn push(&mut self, t: u64, pose: Pose) {
+        self.push_at(t, pose, 10);
+    }
+    pub fn push_at(&mut self, t: u64, pose: Pose, hz: u64) {
         if self.last.is_some_and(|last| last >= t) {
             return;
         }
@@ -38,16 +50,18 @@ impl History {
         for (i, value) in channels(&pose).iter().enumerate() {
             self.breaks[i] |= value.is_none();
         }
+        let g = gap(hz);
         if let Some(prev) = self.points.back() {
             if t - prev.t < STEP {
                 return;
             }
-            if t - prev.t > GAP {
+            if t - prev.t > prev.gap.max(g) {
                 self.breaks = [true; 3]
             }
         }
         self.points.push_back(Point {
             t,
+            gap: g,
             pose,
             breaks: std::mem::take(&mut self.breaks),
         });
@@ -72,7 +86,7 @@ impl History {
         let t = self.end() - ms_ago;
         if let Some(p) = self.points.iter().min_by_key(|p| p.t.abs_diff(t)) {
             // An empty part of the graph must not jump to a distant pose.
-            if p.t.abs_diff(t) <= GAP / 2 {
+            if p.t.abs_diff(t) <= p.gap / 2 {
                 self.selected = Some(p.t);
             }
         }

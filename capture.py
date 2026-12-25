@@ -88,11 +88,19 @@ def refine_head(face, rgb, uv, world):
     x, y = [(a+b)/2 for a, b in zip(left, right)]
     x0, y0 = max(0, int(x-1.3*span)), max(0, int(y-1.3*span))
     roi = rgb[y0:int(y+1.3*span), x0:int(x+1.3*span)]
-    faces = face.process(roi).multi_face_landmarks
+    if roi.size == 0:
+        return None
+    rh, rw = roi.shape[:2]
+    # Downsample oversized face ROI to <=192px so FaceMesh runs ~3x faster on CPU with identical normalized axes
+    proc_roi = roi
+    if max(rh, rw) > 192:
+        import cv2
+        scale = 192.0 / max(rh, rw)
+        proc_roi = cv2.resize(roi, (max(32, int(rw * scale)), max(32, int(rh * scale))), interpolation=cv2.INTER_AREA)
+    faces = face.process(proc_roi).multi_face_landmarks
     if not faces:
         return None
     pts = faces[0].landmark
-    rh, rw = roi.shape[:2]
     # Image right/down/away map to the same signs as left eye minus right
     # eye when expressing the anatomical rightward axis in camera space.
     a, b = pts[33], pts[263]
@@ -207,7 +215,23 @@ def depth_view(cam, cv2, show, targets=None):
     return result
 
 
-def run(device, depth, output, stop, reset, preview, profile=False, targets=None):
+class InferenceClock:
+    """Drop surplus camera images before conversion, pose inference and face refinement."""
+    def __init__(self):
+        self.next = self.count = self.rate = 0
+
+    def accept(self, t, hz):
+        if self.rate != hz:
+            self.next, self.rate = t, hz
+        if t + 0.5 < self.next:
+            return False
+        step = 1000 / hz
+        self.next = max(self.next + step, t + step * .55)
+        self.count += 1
+        return True
+
+
+def run(device, depth, output, stop, reset, preview, profile=False, targets=None, hz=None):
     from contextlib import ExitStack
     from seated import Profile
     import cv2
@@ -243,6 +267,8 @@ def run(device, depth, output, stop, reset, preview, profile=False, targets=None
             basis, smooth, seated, nod = Basis(), Smooth(), Profile(), Smooth()
             revision = 0
             dark_since = None
+            clock = InferenceClock()
+            last_preview = -100
             start = time.monotonic()
             while not stop.is_set() and multiprocessing.parent_process().is_alive():
                 ok, image = cap.read()
@@ -252,6 +278,17 @@ def run(device, depth, output, stop, reset, preview, profile=False, targets=None
                 if reset.value != revision:
                     revision = reset.value
                     basis, smooth, seated, nod = Basis(), Smooth(), Profile(), Smooth()
+                    clock.rate = 0
+                rate = hz.value if hz is not None else 10
+                if not clock.accept(t, rate):
+                    # Decouple smooth ~30fps webcam preview video from MediaPipe inference rate!
+                    if preview.is_set() and t - last_preview >= 32:
+                        last_preview = t
+                        try:
+                            output.put_nowait(dict(preview_only=True, revision=revision, jpg=jpg(cv2, image)))
+                        except queue.Full:
+                            pass
+                    continue
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
                 if image[::8, ::8].max()<16:
                     if dark_since is None:
@@ -288,7 +325,10 @@ def run(device, depth, output, stop, reset, preview, profile=False, targets=None
                         info = {"error": warning}
                         cam.close()
                         cam = None
+                if show:
+                    last_preview = t
                 msg = dict(**packet, revision=revision, uv=uv, depth=info,
+                           target_hz=rate, inference_count=clock.count,
                            dark=dark_since is not None and t-dark_since>1200,
                            jpg=jpg(cv2, image) if show else None)
                 try:
@@ -296,7 +336,10 @@ def run(device, depth, output, stop, reset, preview, profile=False, targets=None
                 except queue.Full:
                     pass
     except Exception as exc:
-        output.put(dict(error=str(exc)), timeout=1)
+        safe = (str(exc) if type(exc) is RuntimeError
+                and str(exc).startswith(("장치가", "카메라를", "영상이"))
+                else "카메라 처리 실패 · 모델과 장치를 확인하세요.")
+        output.put(dict(error=safe), timeout=1)
     finally:
         if stop.is_set():
             # A queued JPEG must never hold the device process open on Stop.

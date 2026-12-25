@@ -68,3 +68,4 @@ const coords=Int16Array.from(output.flatMap(v=>v.toArray().map(x=>Math.round(x*5
 const data={positions:Buffer.from(coords.buffer).toString('base64'),indices:Buffer.from(Uint16Array.from(indices).buffer).toString('base64')};
 fs.writeFileSync('test-artifacts/crop.json',JSON.stringify(data));
 console.log(output.length,indices.length/3);
+

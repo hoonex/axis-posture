@@ -23,3 +23,4 @@ with mp.solutions.pose.Pose(static_image_mode=True, model_complexity=1) as model
             frame = basis.apply(world, t)
         assert analyze(frame)["state"] == "ok", name
         print(name, "six landmarks, valid segments")
+

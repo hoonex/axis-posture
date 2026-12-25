@@ -4,6 +4,7 @@ use crate::history::channels;
 impl App {
     pub(super) fn review(&mut self, ui: &mut Ui, b: Rect) {
         let p = ui.painter().clone();
+        let theme = th();
         let x = b.left();
         let y = b.top();
         let history = &mut self.feed.history;
@@ -12,9 +13,9 @@ impl App {
         let count = if self.feed.cal.only { 2 } else { 3 };
         let gap = if b.height() < 600. { 9. } else { 14. };
         let height = ((b.height() - 143. + gap) / count as f32 - gap).min(205.);
-        let card = |i: usize| area(x, y + 78. + i as f32 * (height + gap), b.width(), height);
+        let card_r = |i: usize| area(x, y + 78. + i as f32 * (height + gap), b.width(), height);
         let plot = |i| {
-            let c = card(i);
+            let c = card_r(i);
             area(x + 17., c.top() + 39., b.width() - 34., height - 68.)
         };
         // Pick against the same time axis on all three charts before drawing any.
@@ -39,7 +40,7 @@ impl App {
             }
         }
         let selected = history.chosen().is_some();
-        label(&p, x, y + 16., format!("최근 {}초", span / 1000), 17., INK);
+        label(&p, x, y + 16., format!("최근 {}초", span / 1000), 17., theme.ink);
         if btn(
             ui,
             "resume",
@@ -68,11 +69,7 @@ impl App {
             L,
             caption,
             13.,
-            if selected.is_some() {
-                rgb(0x365e99)
-            } else {
-                DIM
-            },
+            if selected.is_some() { theme.blue } else { theme.dim },
             true,
         );
         let current = self.feed.current(true);
@@ -87,23 +84,22 @@ impl App {
             .map(f32::abs)
             .fold(10_f32, f32::max);
         let bound = (bound / 10.).ceil() * 10.;
-        for (i, (title, color)) in [
-            ("고개 각도", 0x34629b),
-            ("목 앞뒤", 0x007769),
-            ("몸통 앞뒤", 0xaf5c35),
+        for (i, (title, col)) in [
+            ("고개 각도", theme.blue),
+            ("목 앞뒤", theme.teal),
+            ("몸통 앞뒤", theme.warm),
         ]
         .into_iter()
         .take(count)
         .enumerate()
         {
-            let c = card(i);
+            let c = card_r(i);
             let a = plot(i);
-            let col = rgb(color);
             let at = |t| a.right() - (end - t) as f32 * a.width() / span as f32;
             let point = |t, v: f32| pos2(at(t), a.center().y - a.height() * 0.48 * v / bound);
-            fill(&p, c, 16., rgb(0xeaf0ed));
+            card(&p, c, 16.);
             dot(&p, pos2(x + 18., c.top() + 20.), 4., col);
-            label(&p, x + 29., c.top() + 20., title, 13., INK);
+            label(&p, x + 29., c.top() + 20., title, 13., theme.ink);
             let (plus, minus) = if i == 0 {
                 ("들기", "숙임")
             } else {
@@ -120,9 +116,15 @@ impl App {
             );
             for j in 0..=4 {
                 let u = a.left() + a.width() * j as f32 / 4.;
-                line(&p, pos2(u, a.top()), pos2(u, a.bottom()), 1., rgb(0xd7e3de));
+                line(&p, pos2(u, a.top()), pos2(u, a.bottom()), 1., theme.divider);
             }
-            line(&p, a.left_center(), a.right_center(), 1.2, rgb(0xa9bfba));
+            line(
+                &p,
+                a.left_center(),
+                a.right_center(),
+                1.2,
+                if theme.dark { theme.mute } else { rgb(0xb8cbc7) },
+            );
             let mut path = Vec::new();
             let flush = |path: &mut Vec<Pos2>| {
                 if path.len() == 1 {
@@ -146,11 +148,11 @@ impl App {
             }
             flush(&mut path);
             if !any {
-                fill(&p, box_at(a.center(), 135., 24.), 9., rgb(0xeaf0ed));
-                text(&p, a.center(), C, "인식된 값 없음", 12., DIM, false);
+                fill(&p, box_at(a.center(), 135., 24.), 9., theme.card);
+                text(&p, a.center(), C, "인식된 값 없음", 12., theme.dim, false);
             }
             if let Some(u) = cursor {
-                line(&p, pos2(u, a.top()), pos2(u, a.bottom()), 1., DIM)
+                line(&p, pos2(u, a.top()), pos2(u, a.bottom()), 1., theme.dim)
             }
             let t = selected.map_or(end, |a| a.t);
             if selected.is_some() {
@@ -158,7 +160,7 @@ impl App {
             }
             if let Some(v) = values[i] {
                 let pos = point(t, v.clamp(-bound, bound));
-                dot(&p, pos, 5.5, WHITE);
+                dot(&p, pos, 5.5, theme.card);
                 dot(&p, pos, 3.8, col)
             }
             let low = c.bottom() - 15.;
@@ -168,7 +170,7 @@ impl App {
                 L,
                 format!("{}초 전", span / 1000),
                 11.,
-                DIM,
+                theme.dim,
                 false,
             );
             text(
@@ -177,19 +179,19 @@ impl App {
                 C,
                 format!("±{bound:.0}°"),
                 11.,
-                DIM,
+                theme.dim,
                 false,
             );
-            text(&p, pos2(a.right(), low), R, "지금", 11., DIM, false);
+            text(&p, pos2(a.right(), low), R, "지금", 11., theme.dim, false);
         }
-        let y = card(count - 1).bottom();
+        let y = card_r(count - 1).bottom();
         text(
             &p,
             pos2(x, y + 21.),
             L,
             "그래프를 눌러 당시 자세를 확인하세요",
             12.,
-            INK,
+            theme.ink,
             true,
         );
         text(
@@ -198,7 +200,7 @@ impl App {
             L,
             "중지하거나 다시 보정하면 기록이 지워집니다",
             11.5,
-            DIM,
+            theme.dim,
             false,
         );
     }

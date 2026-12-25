@@ -1,18 +1,34 @@
 #![windows_subsystem = "windows"]
+mod brand;
 mod calibration;
 mod engine;
 mod fixtures;
+mod glass;
 mod graphics;
+mod guide;
 mod history;
+mod motion;
+mod nudge;
+mod popup;
 mod pose;
+mod store;
 #[cfg(test)]
 mod tests;
+mod tray;
 mod ui;
+mod verdict;
 use crate::{
+    brand::Splash,
     calibration::{Calibration, Stage},
     engine::Engine,
+    glass::GlassRenderer,
     graphics::Renderer,
+    motion::{Follow, View},
+    nudge::Monitor,
+    popup::{NudgePopup, PopupAction},
     pose::{Pose, Sample},
+    store::{SessionRecord, Settings},
+    tray::{BgSession, TrayCommand, TrayHost},
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use eframe::{
@@ -27,6 +43,14 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Camera,
+    Reports,
+    Examples,
+}
 
 fn root() -> PathBuf {
     let mut p = env::current_exe().unwrap().parent().unwrap().to_owned();
@@ -68,27 +92,31 @@ fn texture(ctx: &Context, dest: &mut Option<TextureHandle>, field: &Value) {
     }
 }
 #[derive(Default)]
-struct Feed {
-    devices: Vec<Device>,
-    device: usize,
-    scanning: bool,
-    history: history::History,
-    depth: bool,
-    side: bool,
-    running: bool,
-    hidden: bool,
-    epoch: u64,
-    revision: u64,
-    sequence: u64,
-    pins: Vec<[f32; 2]>,
-    cal: Calibration,
-    sample: Option<Sample>,
-    packet: Value,
-    rgb: Option<TextureHandle>,
-    z: Option<TextureHandle>,
-    last: Option<Instant>,
-    fps: f32,
-    error: String,
+pub(crate) struct Feed {
+    pub(crate) devices: Vec<Device>,
+    pub(crate) device: usize,
+    pub(crate) scanning: bool,
+    pub(crate) autostart: bool,
+    pub(crate) history: history::History,
+    pub(crate) monitor: Monitor,
+    pub(crate) depth: bool,
+    pub(crate) side: bool,
+    pub(crate) running: bool,
+    pub(crate) paused: bool,
+    pub(crate) hidden: bool,
+    pub(crate) epoch: u64,
+    pub(crate) revision: u64,
+    pub(crate) sequence: u64,
+    pub(crate) sent_hz: u64,
+    pub(crate) pins: Vec<[f32; 2]>,
+    pub(crate) cal: Calibration,
+    pub(crate) sample: Option<Sample>,
+    pub(crate) packet: Value,
+    pub(crate) rgb: Option<TextureHandle>,
+    pub(crate) z: Option<TextureHandle>,
+    pub(crate) last: Option<Instant>,
+    pub(crate) fps: f32,
+    pub(crate) error: String,
 }
 impl Feed {
     fn catalog(&mut self, mut devices: Vec<Device>) {
@@ -117,7 +145,7 @@ impl Feed {
             String::new()
         };
     }
-    fn blank(&mut self) {
+    pub(crate) fn blank(&mut self) {
         self.history = Default::default();
         self.rgb = None;
         self.z = None;
@@ -126,12 +154,43 @@ impl Feed {
         self.last = None;
         self.fps = 0.;
     }
+    pub(crate) fn target_hz(&self, settings: &Settings, background: bool) -> u64 {
+        if self.cal.stage != Stage::Ready {
+            return if settings.speed_mode == 1 { 10 } else { 30 };
+        }
+        match settings.speed_mode {
+            1 => 2,
+            2 => 30,
+            // Smart Auto: silky 30Hz while actively adjusting in foreground, 10Hz steady foreground,
+            // and 2Hz ultra-low-power only while parked in the background tray!
+            3 => {
+                if background {
+                    if self.monitor.is_steady() { 2 } else { 10 }
+                } else if self.monitor.is_steady() {
+                    10
+                } else {
+                    30
+                }
+            }
+            _ => 10,
+        }
+    }
+    #[cfg(test)]
     fn ingest(&mut self, s: Sample) {
+        self.ingest_with(s, &Settings::default(), false);
+    }
+    pub(crate) fn ingest_with(&mut self, s: Sample, settings: &Settings, background: bool) {
         let blocked = self.pins.len() == 2 && (s.values[10].is_none() || s.values[11].is_none());
+        let was_ready = self.cal.ready().is_some();
         self.cal.push(&s, blocked);
         if let Some(reference) = self.cal.ready() {
-            self.history
-                .push(s.t, Pose::make(&s, Some(reference), true, 0.));
+            if !was_ready && self.monitor.started_unix == 0 {
+                self.monitor.reset(self.side, self.cal.only);
+            }
+            let rel_pose = Pose::make(&s, Some(reference), true, 0.);
+            let hz = self.target_hz(settings, background);
+            self.history.push_at(s.t, rel_pose.clone(), hz);
+            self.monitor.push(s.t, &rel_pose, settings, hz);
         }
         self.sample = Some(s);
     }
@@ -145,7 +204,7 @@ impl Feed {
     fn ready(&self, only: bool) -> bool {
         !self.blocked() && self.sample.as_ref().is_some_and(|s| s.can_start(only))
     }
-    fn current(&self, relative: bool) -> Pose {
+    pub(crate) fn current(&self, relative: bool) -> Pose {
         if let Some(p) = self.history.chosen() {
             return p.pose.clone();
         }
@@ -159,11 +218,28 @@ impl Feed {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ThemeWipe {
+    Armed {
+        origin: egui::Pos2,
+        to_dark: bool,
+        captured: bool,
+    },
+    Active {
+        origin: egui::Pos2,
+        started: Instant,
+        to_dark: bool,
+    },
+}
+
 struct App {
     render: Arc<Renderer>,
-    logo: TextureHandle,
+    glass: Arc<GlassRenderer>,
+    popup: Option<NudgePopup>,
+    tray: Option<TrayHost>,
     engine: Option<Engine>,
     feed: Feed,
+    tab: Tab,
     live: bool,
     relative: bool,
     examples: Vec<(String, Sample)>,
@@ -171,16 +247,35 @@ struct App {
     nod: f32,
     comparison: Option<(usize, Pose)>,
     blend: Option<(Instant, Pose)>,
-    yaw: f32,
-    target: f32,
-    tilt: f32,
+    view: View,
+    welcome_view: View,
+    follow: Follow,
     lines: bool,
     bones: bool,
     bone_lines: bool,
+    details_open: bool,
+    settings: Settings,
+    sessions: Vec<SessionRecord>,
+    report_notice: String,
+    report_period: usize,
+    report_custom_open: bool,
+    report_custom_days: u32,
+    splash: Splash,
+    pending_onboarding: bool,
     help: bool,
+    guide_tab: usize,
+    guide_step: usize,
+    tour_rects: ui::TourRects,
+    tour_done: [bool; 4],
+    settings_open: bool,
+    settings_tab: usize,
+    theme_wipe: Option<ThemeWipe>,
+    hidden_to_tray: bool,
+    force_quit: bool,
     testing: bool,
     capture: Option<String>,
     started: Instant,
+    tab_switched_at: Instant,
     requested: bool,
     smoke_frames: usize,
     click_state: u8,
@@ -189,67 +284,126 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let ctx = &cc.egui_ctx;
         ui::fonts(ctx);
-        let icon = icon();
-        let logo = ctx.load_texture(
-            "엑시스",
-            ColorImage::from_rgba_unmultiplied(
-                [icon.width as usize, icon.height as usize],
-                &icon.rgba,
-            ),
-            Default::default(),
-        );
-        let render = Arc::new(Renderer::new(cc.gl.as_ref().ok_or("OpenGL unavailable")?)?);
+        let gl = cc.gl.as_ref().ok_or("OpenGL unavailable")?;
+        let render = Arc::new(Renderer::new(gl)?);
+        let glass = Arc::new(GlassRenderer::new(gl)?);
+        let capture = env::args().find(|a| {
+            matches!(
+                a.as_str(),
+                "--capture-demo"
+                    | "--capture-nod"
+                    | "--capture-setup"
+                    | "--capture-motion"
+                    | "--capture-end"
+                    | "--capture-small"
+                    | "--capture-bones"
+                    | "--capture-bend"
+                    | "--capture-return"
+                    | "--capture-review"
+                    | "--capture-resume"
+                    | "--capture-compare"
+                    | "--capture-pin"
+                    | "--capture-pair"
+                    | "--capture-frame"
+                    | "--capture-idle"
+                    | "--capture-splash"
+                    | "--capture-splash-mid"
+                    | "--capture-onboarding"
+                    | "--capture-setup-nudge"
+                    | "--capture-setup-wizard"
+                    | "--capture-slider-active"
+                    | "--capture-tour"
+                    | "--capture-settings"
+                    | "--capture-settings-adv"
+                    | "--capture-report"
+                    | "--capture-report-today"
+                    | "--capture-report-month"
+                    | "--capture-dark-home"
+                    | "--capture-dark-settings"
+                    | "--capture-dark-report"
+                    | "--capture-dark-splash"
+                    | "--capture-outline"
+                    | "--capture-home"
+                    | "--capture-live"
+            )
+        });
+        let testing = capture.is_none() && env::args().any(|a| a == "--self-test");
+        let isolated = capture.is_some() || testing;
+        let no_splash = env::args().any(|a| a == "--no-splash");
+        let settings = if isolated {
+            Settings {
+                onboarding_done: true,
+                show_outline: false,
+                ..Default::default()
+            }
+        } else {
+            store::load_settings()
+        };
+        let sessions = if isolated {
+            Vec::new()
+        } else {
+            store::load_sessions(settings.retention_days)
+        };
+        let show_splash = !isolated && !no_splash && !settings.quiet_motion;
+        let pending_onboarding = !isolated && !settings.onboarding_done;
+        let popup = (!isolated).then(|| NudgePopup::new(ctx));
+        let tray = (!isolated).then(|| TrayHost::new(ctx));
+
+        // Normal launch opens directly on the clean Camera-First Live workspace.
         let mut app = Self {
             render,
-            logo,
+            glass,
+            popup,
+            tray,
             engine: None,
             feed: Feed::default(),
-            live: false,
+            tab: Tab::Camera,
+            live: true,
             relative: true,
             examples: examples(),
             index: 1,
             nod: 0.,
             comparison: None,
             blend: None,
-            yaw: 63.,
-            target: 63.,
-            tilt: 7.,
-            lines: true,
+            view: View::new(42., 6.),
+            welcome_view: View::new(48., 6.),
+            follow: Follow::default(),
+            lines: false,
             bones: false,
             bone_lines: false,
-            help: false,
-            testing: env::args().any(|a| a == "--self-test"),
-            capture: env::args().find(|a| {
-                matches!(
-                    a.as_str(),
-                    "--capture-demo"
-                        | "--capture-nod"
-                        | "--capture-setup"
-                        | "--capture-motion"
-                        | "--capture-end"
-                        | "--capture-small"
-                        | "--capture-bones"
-                        | "--capture-bend"
-                        | "--capture-return"
-                        | "--capture-review"
-                        | "--capture-resume"
-                        | "--capture-compare"
-                        | "--capture-pin"
-                        | "--capture-pair"
-                        | "--capture-frame"
-                        | "--capture-idle"
-                )
-            }),
+            details_open: false,
+            settings,
+            sessions,
+            report_notice: String::new(),
+            report_period: 1,
+            report_custom_open: false,
+            report_custom_days: 0,
+            splash: Splash::start(show_splash),
+            pending_onboarding,
+            help: pending_onboarding && !show_splash,
+            guide_tab: 0,
+            guide_step: 0,
+            tour_rects: Default::default(),
+            tour_done: [false; 4],
+            settings_open: false,
+            settings_tab: 0,
+            theme_wipe: None,
+            hidden_to_tray: false,
+            force_quit: false,
+            testing,
+            capture,
             started: Instant::now(),
+            tab_switched_at: Instant::now(),
             requested: false,
             smoke_frames: 0,
             click_state: 0,
         };
-        if app.capture.is_some() {
-            app.testing = false
+        if !isolated {
+            // Pre-scan connected cameras asynchronously so 1-click Start is instant.
+            app.scan(ctx);
         }
         if app.testing {
-            app.mode(ctx, true)
+            app.scan(ctx);
         }
         if let Some(name) = app.capture.clone() {
             app.fixture(&name);
@@ -265,6 +419,7 @@ impl App {
             app.capture.as_deref(),
             Some("--capture-setup" | "--capture-small")
         ) {
+            app.tab = Tab::Camera;
             app.live = true;
             app.feed.running = true;
             app.feed.cal.stage = Stage::Nod(0);
@@ -283,52 +438,159 @@ impl App {
             app.capture.as_deref(),
             Some("--capture-bones" | "--capture-bend" | "--capture-return")
         ) {
+            app.tab = Tab::Examples;
+            app.live = false;
+            app.lines = app.capture.as_deref() != Some("--capture-return");
             app.index = if app.capture.as_deref() == Some("--capture-bend") {
                 2
             } else {
                 0
             };
-            app.yaw = if app.index == 2 { 90. } else { 142. };
-            app.target = app.yaw;
-            app.tilt = 0.;
-            app.lines = app.capture.as_deref() != Some("--capture-return");
+            let yaw = if app.index == 2 { 90. } else { 142. };
+            app.view.snap(yaw, 0.);
         } else if app.capture.as_deref() == Some("--capture-nod") {
+            app.tab = Tab::Examples;
+            app.live = false;
+            app.lines = true;
             app.index = 0;
             app.nod = -25.;
-            app.yaw = 90.;
-            app.target = 90.;
-            app.tilt = 0.;
+            app.view.snap(90., 0.);
+        } else if matches!(
+            app.capture.as_deref(),
+            Some("--capture-demo" | "--capture-end" | "--capture-motion")
+        ) {
+            app.tab = Tab::Examples;
+            app.live = false;
+            app.lines = true;
+            app.view.snap(63., 7.);
         }
         Ok(app)
+    }
+    fn isolated(&self) -> bool {
+        self.capture.is_some() || self.testing
+    }
+    fn persist_settings(&self) {
+        if !self.isolated() {
+            let _ = store::save_settings(&self.settings);
+        }
+    }
+    pub(crate) fn toggle_theme(&mut self, ctx: &Context, origin: egui::Pos2) {
+        let to_dark = !self.settings.dark_mode;
+        if self.settings.quiet_motion || self.capture.is_some() {
+            self.settings.dark_mode = to_dark;
+            self.persist_settings();
+            ctx.request_repaint();
+            return;
+        }
+        self.theme_wipe = Some(ThemeWipe::Armed {
+            origin,
+            to_dark,
+            captured: false,
+        });
+        ctx.request_repaint();
+    }
+    fn persist_sessions(&self) {
+        if !self.isolated() {
+            let _ = store::save_sessions(&self.sessions);
+        }
+    }
+    fn trigger_nudge_preview(&mut self) {
+        let pose = if self.live && self.feed.cal.ready().is_some() {
+            self.feed.current(true)
+        } else {
+            let mut p = Pose::make(&self.examples[1].1, None, false, 0.);
+            p.change[0] = Some(14.5);
+            p
+        };
+        self.feed.monitor.trigger_preview(pose, 0);
+    }
+    fn sync_rate(&mut self) {
+        if !self.feed.running {
+            return;
+        }
+        let hz = self.feed.target_hz(&self.settings, self.hidden_to_tray);
+        if hz != self.feed.sent_hz {
+            self.feed.sent_hz = hz;
+            let epoch = self.feed.epoch;
+            self.send(json!({"action":"rate","epoch":epoch,"hz":hz}));
+        }
     }
     fn send(&mut self, m: Value) {
         if let Some(e) = self.engine.as_mut() {
             e.send(m)
         }
     }
-    fn stop(&mut self) {
-        if self.feed.running {
-            self.feed.epoch += 1;
-            self.send(json!({"action":"stop","epoch":self.feed.epoch}))
+    fn pause(&mut self) {
+        if !self.feed.running {
+            return;
+        }
+        self.feed.epoch += 1;
+        self.send(json!({"action":"stop","epoch":self.feed.epoch}));
+        if let Some(popup) = self.popup.as_mut() {
+            popup.hide();
         }
         let f = &mut self.feed;
         f.running = false;
+        f.paused = true;
+        f.sent_hz = 0;
+        f.rgb = None;
+        f.z = None;
+        f.packet = Value::Null;
+        f.sample = None;
+        f.last = None;
+        f.fps = 0.;
+        f.cal = Calibration::default();
+        self.follow.clear();
+    }
+    fn resume_capture(&mut self) {
+        self.feed.paused = false;
+        self.start();
+    }
+    fn stop(&mut self) {
+        if self.feed.running || self.feed.paused {
+            if self.settings.save_sessions && !self.isolated() {
+                let next_id = self.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                if let Some(rec) = self.feed.monitor.finalize(next_id) {
+                    self.sessions.push(rec);
+                    self.persist_sessions();
+                }
+            }
+            if self.feed.running {
+                self.feed.epoch += 1;
+                self.send(json!({"action":"stop","epoch":self.feed.epoch}))
+            }
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.hide();
+        }
+        let f = &mut self.feed;
+        f.running = false;
+        f.paused = false;
+        f.autostart = false;
+        f.sent_hz = 0;
         f.blank();
         f.cal = Calibration::default();
+        f.monitor = Monitor::default();
         f.pins.clear();
         f.error.clear();
+        self.follow.clear();
     }
-    fn mode(&mut self, ctx: &Context, live: bool) {
-        if live == self.live {
+    fn select_tab(&mut self, ctx: &Context, tab: Tab) {
+        if tab == self.tab {
             return;
         }
-        self.stop();
-        self.live = live;
+        if self.tab == Tab::Camera && (self.feed.running || self.feed.paused) {
+            self.stop();
+        }
+        self.tab = tab;
+        self.live = tab == Tab::Camera;
+        self.tab_switched_at = Instant::now();
         self.comparison = None;
         self.blend = None;
+        self.follow.clear();
         self.home();
-        if live {
-            self.scan(ctx)
+        if tab == Tab::Camera && self.feed.devices.is_empty() && !self.isolated() {
+            self.scan(ctx);
         }
     }
     fn scan(&mut self, ctx: &Context) {
@@ -349,16 +611,53 @@ impl App {
         self.feed.error.clear();
         self.send(json!({"action":"devices"}))
     }
-    fn home(&mut self) {
-        self.target = if !self.live {
-            63.
-        } else if self.feed.side {
-            90.
+    fn start_or_scan(&mut self, ctx: &Context) {
+        if !self.feed.devices.is_empty() && self.engine.is_some() {
+            self.start();
         } else {
-            0.
-        };
-        self.tilt = if self.live { 0. } else { 7. };
-        self.yaw += 360. * ((self.target - self.yaw) / 360.).round()
+            self.feed.autostart = true;
+            self.scan(ctx);
+        }
+    }
+    fn home(&mut self) {
+        let (yaw, tilt) = self.home_angles();
+        self.view.reset_view(yaw, tilt);
+    }
+    fn home_angles(&self) -> (f32, f32) {
+        if !self.live {
+            (63., 7.)
+        } else if !self.feed.running && !self.feed.paused {
+            (42., 6.)
+        } else if self.feed.side {
+            (90., 0.)
+        } else {
+            (0., 0.)
+        }
+    }
+    /// Living gentle preview pose shown on the Camera-First Idle Hero screen
+    /// so the app communicates 3D posture tracking the instant it opens.
+    fn idle_hero_pose(&self, ctx: &Context) -> Pose {
+        let upright = Pose::make(&self.examples[0].1, None, false, 0.);
+        if self.settings.quiet_motion
+            || matches!(
+                self.capture.as_deref(),
+                Some("--capture-home" | "--capture-dark-home")
+            )
+        {
+            let leaned = Pose::make(&self.examples[1].1, None, false, 0.);
+            return upright.blend(&leaned, 0.42);
+        }
+        // Pause idle background animation when a full-screen wizard, modal, or splash covers the home screen!
+        let covered = self.settings_open || self.splash.is_active() || (self.help && self.guide_step <= 2);
+        if covered {
+            let leaned = Pose::make(&self.examples[1].1, None, false, -6.);
+            return upright.blend(&leaned, 0.36);
+        }
+        let t = self.started.elapsed().as_secs_f32();
+        let wave = (0.5 - 0.5 * (t * 0.65).cos()).powf(1.6) * 0.48;
+        let leaned = Pose::make(&self.examples[1].1, None, false, -6.);
+        ctx.request_repaint_after(Duration::from_millis(33));
+        upright.blend(&leaned, wave)
     }
     fn choose(&mut self, i: usize) {
         let from = self.displayed();
@@ -397,13 +696,17 @@ impl App {
         let Some(dev) = f.devices.get(f.device) else {
             return;
         };
+        f.autostart = false;
+        f.paused = false;
         f.epoch += 1;
         f.revision = 0;
+        f.sent_hz = 10;
         f.running = true;
         f.error.clear();
         self.relative = true;
         let m = json!({"action":"start","epoch":f.epoch,"index":dev.index,"depth":f.depth&&dev.astra,"preview":!f.hidden,"profile":f.side});
-        self.send(m)
+        self.send(m);
+        self.home();
     }
     fn reset(&mut self, only: Option<bool>) {
         let f = &mut self.feed;
@@ -414,9 +717,12 @@ impl App {
             f.sequence += 1
         }
         f.cal = only.map(Calibration::start).unwrap_or_default();
+        f.monitor = Monitor::default();
         f.blank();
+        self.follow.clear();
         let revision = f.revision;
-        self.send(json!({"action":"reset","revision":revision}))
+        self.send(json!({"action":"reset","revision":revision}));
+        self.sync_rate();
     }
     fn pin(&mut self, point: Option<[f32; 2]>) {
         let f = &mut self.feed;
@@ -450,6 +756,7 @@ impl App {
             if m["disconnected"] == true {
                 self.engine = None;
                 self.feed.scanning = false;
+                self.feed.autostart = false;
                 self.feed.devices.clear();
             }
             self.stop();
@@ -459,6 +766,21 @@ impl App {
         let f = &mut self.feed;
         if m["devices"].is_array() {
             f.catalog(serde_json::from_value(m["devices"].clone()).unwrap_or_default());
+            if f.autostart && !f.devices.is_empty() {
+                self.start();
+            } else {
+                self.feed.autostart = false;
+            }
+            return;
+        }
+        if f.running
+            && m["preview_only"] == true
+            && m["revision"].as_u64() == Some(f.revision)
+        {
+            if !f.hidden {
+                texture(ctx, &mut f.rgb, &m["jpg"]);
+            }
+            f.last = Some(Instant::now());
             return;
         }
         if !f.running || m["revision"].as_u64() != Some(f.revision) || !m["analysis"].is_object() {
@@ -490,35 +812,151 @@ impl App {
             texture(ctx, &mut f.rgb, &m["jpg"]);
             texture(ctx, &mut f.z, &m["depth"]["jpg"])
         }
-        f.ingest(s);
+        f.ingest_with(s, &self.settings, false);
         f.packet = m;
         f.last = Some(Instant::now());
         f.error.clear();
         if self.testing && f.rgb.is_some() && f.z.is_some() {
             self.smoke_frames += 1
         }
+        self.sync_rate();
+    }
+    fn enter_background(&mut self, hide_window: bool) {
+        if self.isolated() || !self.feed.running || self.tray.is_none() {
+            return;
+        }
+        let parked = self.tray.as_ref().is_some_and(|t| t.is_parked());
+        if !parked {
+            // Stop JPEG preview encoding while hidden/minimized to save CPU & memory.
+            if !self.feed.hidden {
+                if let Some(e) = self.engine.as_mut() {
+                    e.send(json!({"action":"preview","show":false}));
+                }
+            }
+            let mut preview_pose = Pose::make(&self.examples[1].1, None, false, 0.);
+            preview_pose.change[0] = Some(14.5);
+            let session = BgSession {
+                engine: self.engine.take(),
+                feed: std::mem::take(&mut self.feed),
+                settings: self.settings.clone(),
+                popup: self.popup.take(),
+                render: self.render.clone(),
+                preview_pose,
+                sessions: self.sessions.clone(),
+                sessions_dirty: false,
+            };
+            if let Some(tray) = self.tray.as_ref() {
+                tray.park_background(session);
+            }
+        }
+        if let Some(tray) = self.tray.as_mut() {
+            tray.update_status(true, false);
+            if hide_window && tray.hide_main_to_tray() {
+                self.hidden_to_tray = true;
+            }
+        }
+    }
+    fn exit_background(&mut self) {
+        let Some(bg) = self.tray.as_ref().and_then(|t| t.take_background()) else {
+            return;
+        };
+        self.engine = bg.engine;
+        self.feed = bg.feed;
+        self.popup = bg.popup;
+        if bg.sessions_dirty {
+            self.sessions = bg.sessions;
+        }
+        self.hidden_to_tray = false;
+        if self.feed.running && !self.feed.hidden {
+            self.send(json!({"action":"preview","show":true}));
+        }
     }
     fn poll(&mut self, ctx: &Context) {
+        if let Some(cmd) = self.tray.as_ref().and_then(|t| t.take_command()) {
+            match cmd {
+                TrayCommand::Open => {
+                    self.hidden_to_tray = false;
+                    self.exit_background();
+                }
+                TrayCommand::PreviewNudge => {
+                    self.exit_background();
+                    self.trigger_nudge_preview();
+                }
+                TrayCommand::TogglePause => {
+                    self.hidden_to_tray = false;
+                    self.exit_background();
+                    if self.feed.running {
+                        self.pause();
+                    } else if self.feed.paused {
+                        self.resume_capture();
+                    }
+                }
+                TrayCommand::Quit => {
+                    self.force_quit = true;
+                    self.hidden_to_tray = false;
+                    self.exit_background();
+                    self.stop();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+
+        // Intercept OS close button / Alt+F4 when background measurement is active.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.force_quit
+            && self.settings.background_run
+            && self.feed.running
+            && !self.isolated()
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.enter_background(true);
+            return;
+        }
+
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if minimized && self.settings.background_run && self.feed.running && !self.isolated() {
+            self.enter_background(false);
+            return;
+        }
+        if !minimized && !self.hidden_to_tray && self.tray.as_ref().is_some_and(|t| t.is_parked()) {
+            self.exit_background();
+        }
+        if let Some(tray) = self.tray.as_mut() {
+            tray.update_status(self.feed.running, self.feed.paused);
+        }
+
+        if let Some(action) = self.popup.as_ref().and_then(|p| p.take_action()) {
+            match action {
+                PopupAction::Dismiss => self.feed.monitor.dismiss(false),
+                PopupAction::Snooze => self.feed.monitor.dismiss(true),
+            }
+        }
         let events: Vec<_> = self
             .engine
             .as_ref()
             .map(|e| e.rx.try_iter().collect())
             .unwrap_or_default();
         for (arrived, m) in events {
-            if m.get("analysis").is_none() || arrived.elapsed() < Duration::from_millis(350) {
+            let droppable = m.get("analysis").is_some() || m.get("preview_only").is_some();
+            if !droppable || arrived.elapsed() < Duration::from_millis(250) {
                 self.receive(ctx, m)
             }
         }
         let f = &mut self.feed;
         if f.running {
+            let timeout = if f.sent_hz <= 2 { 1900 } else { 1100 };
             if f.last
-                .is_some_and(|t| t.elapsed() > Duration::from_millis(1100))
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(timeout))
             {
                 f.blank();
                 f.cal.interrupt("");
                 f.error = "영상 신호 대기 중".into()
             }
             ctx.request_repaint_after(Duration::from_millis(180));
+        }
+        if let Some(popup) = self.popup.as_mut() {
+            popup.update(&self.render.model, &self.feed.monitor, &self.settings);
         }
     }
     fn checks(&mut self, ctx: &Context) {
@@ -618,16 +1056,18 @@ impl eframe::App for App {
             return;
         }
         let screen = ctx.screen_rect();
-        let pad = (screen.width() * 0.032).clamp(20., 68.);
+        let compact = screen.height() < 790. || screen.width() < 1040.;
+        let pad = if compact { 20. } else { 32. };
         let content = screen.width() - 2. * pad;
-        let gap = (content * 0.007).min(14.);
-        let compact = screen.height() < 790.;
+        let gap = if compact { 16. } else { 24. };
+        let title_y = if compact { 92. } else { 106. };
+        let top = title_y + if compact { 32. } else { 40. };
+        let right = (content * 0.31).clamp(300., 400.);
+
         let at = if matches!(
             self.capture.as_deref(),
             Some("--capture-review" | "--capture-resume")
         ) {
-            let right = (content * 0.24).clamp(248., 365.);
-            let top = if compact { 111. } else { 146. };
             if self.click_state >= 2 && self.capture.as_deref() == Some("--capture-resume") {
                 egui::pos2(screen.right() - pad - 56., top + 16.)
             } else {
@@ -643,21 +1083,17 @@ impl eframe::App for App {
                 } else {
                     64.
                 };
-            egui::pos2(
-                screen.right() - pad - offset,
-                if compact { 78. } else { 100. },
-            )
+            egui::pos2(screen.right() - pad - offset, title_y)
         } else if anatomy {
-            let right = (content * 0.25).clamp(248., 365.);
-            let margin = (screen.width() * 0.020).clamp(15., 40.);
             egui::pos2(
-                screen.right() - pad - right - margin - 149.,
-                screen.bottom() - if compact { 146. } else { 182. },
+                screen.right() - pad - right - gap - 149.,
+                screen.bottom() - if compact { 149. } else { 181. },
             )
         } else {
+            let pgap = 8.;
             egui::pos2(
-                pad + (content + gap) * 2.5 / 9. - gap / 2.,
-                screen.bottom() - if compact { 59. } else { 79. },
+                pad + (content + pgap) * 2.5 / 9. - pgap / 2.,
+                screen.bottom() - if compact { 60. } else { 80. },
             )
         };
         let times = if matches!(
@@ -709,10 +1145,14 @@ impl eframe::App for App {
         self.checks(ctx)
     }
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        self.exit_background();
         self.stop();
+        self.popup = None;
+        self.tray = None;
         self.engine = None;
         if let Some(gl) = gl {
-            self.render.destroy(gl)
+            self.render.destroy(gl);
+            self.glass.destroy(gl);
         }
     }
 }
@@ -736,6 +1176,7 @@ fn main() {
             "--capture-small" | "--capture-pair" | "--capture-resume" | "--capture-frame"
         )
     });
+    let low_gpu = env::args().any(|a| a == "--low-gpu");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(if compact { [960., 650.] } else { [1360., 880.] })
@@ -744,7 +1185,7 @@ fn main() {
             .with_decorations(false)
             .with_icon(icon()),
         depth_buffer: 24,
-        multisampling: 4,
+        multisampling: if low_gpu { 0 } else { 4 },
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(

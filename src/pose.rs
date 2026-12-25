@@ -22,7 +22,23 @@ fn vec3(v: &Value) -> Option<V> {
     Some(V::new(num(&v[0])?, num(&v[1])?, num(&v[2])?))
 }
 fn angle(y: f32, x: f32) -> f32 {
-    y.atan2(x).to_degrees()
+    let a = y.atan2(x).to_degrees();
+    let half = (a * 2.).round() * 0.5;
+    if (a - half).abs() < 0.00001 {
+        half
+    } else {
+        a
+    }
+}
+pub fn wrap(x: f32) -> f32 {
+    if (-180.0..180.0).contains(&x) {
+        x
+    } else {
+        (x + 180.).rem_euclid(360.) - 180.
+    }
+}
+pub fn lever_ratio(deg: f32) -> f32 {
+    deg.to_radians().sin().abs()
 }
 fn across(l: V, r: V) -> V {
     (l - r).normalize_or_zero()
@@ -60,8 +76,8 @@ impl Sample {
         let pins = PARTS.map(|k| vec3(&pts[k]).map(|v| V::new(-v.x, v.y, v.z)));
         let mid = |i: usize| Some((pins[i]? + pins[i + 1]?) * 0.5);
         let pair = |i: usize| Some(across(pins[i]?, pins[i + 1]?));
-        let shoulders = pair(2);
-        let eyes = pair(0);
+        let shoulders = pair(2).filter(|v| v.length_squared() > 0.5);
+        let eyes = pair(0).filter(|v| v.length_squared() > 0.5);
         let neck = if lateral {
             vec3(&p["neck"]).map(|v| v * 0.20)
         } else {
@@ -203,8 +219,14 @@ pub struct Pose {
     pub eyes: V,
     pub shoulders: V,
     pub tilt: Number,
+    pub tilt_delta: Number,
+    pub ear_roll: Number,
     pub pitch: Number,
     pub change: [Number; 3],
+    pub lean: [Number; 2],
+    #[allow(dead_code)]
+    pub raw: [Number; 4],
+    #[allow(dead_code)]
     pub gap: Number,
     pub load: Option<Load>,
     pub pins: [Option<V>; 6],
@@ -216,7 +238,10 @@ impl Pose {
             return Self::default();
         }
         let aligned = relative && !s.lateral && r.is_some();
-        let change = |i| r.and_then(|r| delta(&s.values, &r.values, i));
+        let change = |i| {
+            r.and_then(|r| delta(&s.values, &r.values, i))
+                .map(|d| if i == 4 { d } else { wrap(d) })
+        };
         let orient = |i: usize, raw: Option<V>| {
             if aligned {
                 if let (Some(y), Some(t)) = (change(i), change(i + 1)) {
@@ -226,7 +251,7 @@ impl Pose {
             raw.unwrap_or(V::X)
         };
         let align = |i: usize, line: Option<V>| {
-            if aligned {
+            if relative && r.is_some() {
                 Some(Quat::from_rotation_arc(base(&r?.values, i)?, V::Y) * line?)
             } else {
                 line
@@ -264,23 +289,64 @@ impl Pose {
                 pins[i + 1] = None;
             }
         }
+        let n = change(0).filter(|_| neck.is_some());
+        let t = change(2).filter(|_| trunk.is_some());
+        let tilt_delta = if s.lateral || s.shoulders.is_none() {
+            None
+        } else {
+            change(6)
+        };
+        let ear_roll = if !s.lateral && s.eyes.is_some() {
+            change(8).map(|a| if a == 0. { 0. } else { -a })
+        } else {
+            None
+        };
         Self {
             neck,
             trunk,
             eyes,
             shoulders,
-            tilt: if aligned { change(6) } else { s.values[6] },
+            tilt: if s.lateral || s.shoulders.is_none() {
+                None
+            } else if aligned {
+                tilt_delta
+            } else {
+                s.values[6]
+            },
+            tilt_delta,
+            ear_roll,
             pitch,
-            change: [
-                change(0),
-                if trunk.is_some() { change(2) } else { None },
-                change(4),
+            change: [n, t, change(4).filter(|_| s.lateral && trunk.is_some())],
+            lean: [
+                change(1).filter(|_| neck.is_some() && !s.lateral),
+                change(3).filter(|_| trunk.is_some() && !s.lateral),
+            ],
+            raw: [
+                s.values[0].filter(|_| neck.is_some()),
+                s.values[2].filter(|_| trunk.is_some()),
+                s.values[1].filter(|_| neck.is_some() && !s.lateral),
+                s.values[3].filter(|_| trunk.is_some() && !s.lateral),
             ],
             gap: r.and_then(|r| r.depth_gap(s)),
             load: load(s, r, pitch),
             pins,
             visible: s.visible,
         }
+    }
+    /// 7-axis relative posture deviations:
+    /// [0]=머리 전방, [1]=고개 숙임, [2]=몸통 전방, [3]=어깨 높이 차이,
+    /// [4]=머리 좌우 쏠림, [5]=몸통 좌우 쏠림, [6]=머리 옆 기울임.
+    pub fn signals(&self) -> [Number; 7] {
+        [
+            self.change[0].filter(|_| self.neck.is_some()),
+            self.pitch.filter(|_| self.neck.is_some()),
+            self.change[1].filter(|_| self.trunk.is_some()),
+            self.tilt_delta,
+            self.lean[0].filter(|_| self.neck.is_some()),
+            self.lean[1].filter(|_| self.trunk.is_some()),
+            self.ear_roll,
+        ]
+        .map(|v| v.filter(|x| x.is_finite()))
     }
     pub fn angles(&self) -> [Number; 3] {
         let angle = |a: V, b: V| a.cross(b).length().atan2(a.dot(b)).to_degrees();

@@ -9,12 +9,13 @@ from analysis import Session, CASES, analyze
 class Worker:
     def __init__(self, device, depth, preview, profile=False):
         self.output = mp.Queue(2)
+        self.hz = mp.Value("i", 10)
         self.targets = mp.Array('d', 5)
         self.stop, self.reset, self.preview = mp.Event(), mp.Value("i", 0), mp.Event()
         if preview:
             self.preview.set()
         self.proc = mp.Process(target=capture.run, daemon=True,
-                               args=(device, depth, self.output, self.stop, self.reset, self.preview, profile, self.targets))
+                               args=(device, depth, self.output, self.stop, self.reset, self.preview, profile, self.targets, self.hz))
         self.proc.start()
 
     def close(self):
@@ -59,7 +60,7 @@ class Inbox:
             if size.value:
                 self.pending += os.read(sys.stdin.fileno(), size.value)
             else:
-                time.sleep(.008 if running else .035)
+                time.sleep(.003 if running else .035)
                 return {}
         line, self.pending = self.pending.split(b"\n", 1)
         return json.loads(line)
@@ -100,6 +101,9 @@ def main():
                 deadline = time.monotonic()+22
             elif action == "stop":
                 send(stopped=True, epoch=epoch)
+            elif action == "rate" and worker and cmd.get("epoch") == epoch:
+                if cmd.get("hz") in (2, 10, 30):
+                    worker.hz.value = cmd["hz"]
             elif action == "preview" and worker:
                 worker.preview.set() if cmd.get("show") else worker.preview.clear()
             elif action == "targets" and worker and cmd.get("epoch")==epoch:
@@ -111,7 +115,10 @@ def main():
                 worker.reset.value = int(cmd["revision"])
             if worker:
                 msg = worker.latest()
-                if msg and "profile" in msg:
+                if msg and msg.get("preview_only"):
+                    deadline = time.monotonic()+4
+                    send(**msg, epoch=epoch)
+                elif msg and "profile" in msg:
                     deadline = time.monotonic()+4
                     send(**msg, epoch=epoch)
                 elif msg and "frame" in msg:
@@ -131,3 +138,6 @@ def main():
 if __name__ == "__main__":
     mp.freeze_support()
     main()
+
+
+

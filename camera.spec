@@ -20,3 +20,4 @@ pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='axis-camera',
           console=True, icon='assets/axis.ico', upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name='engine', upx=False)
+

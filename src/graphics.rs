@@ -10,12 +10,15 @@ use std::sync::Arc;
 #[path = "skeleton.rs"]
 pub mod skeleton;
 
+#[derive(Clone)]
 pub struct Camera {
     pub rect: Rect,
     rot: Quat,
     scale: f32,
     origin: V,
     offset: f32,
+    mirror: bool,
+    pan: egui::Vec2,
 }
 impl Camera {
     pub fn match_scale(&mut self, other: &mut Self) {
@@ -41,7 +44,31 @@ impl Camera {
             scale,
             origin,
             offset,
+            mirror: false,
+            pan: egui::Vec2::ZERO,
         }
+    }
+    pub fn mirrored(mut self, mirror: bool) -> Self {
+        self.mirror = mirror;
+        self
+    }
+    pub fn zoomed(mut self, zoom: f32, pan: egui::Vec2) -> Self {
+        self.scale *= zoom;
+        self.offset *= zoom;
+        self.pan = vec2(pan.x * self.horizontal(), pan.y);
+        self
+    }
+    pub fn horizontal(&self) -> f32 {
+        if self.mirror {
+            -1.
+        } else {
+            1.
+        }
+    }
+    pub(crate) fn for_guide(&mut self, full: bool) {
+        self.origin = V::ZERO;
+        self.offset = if full { -0.095 } else { 0.235 };
+        self.scale = self.rect.height() * if full { 1.035 } else { 2.09 };
     }
     fn view(&self, v: V) -> V {
         self.rot * (v + self.origin)
@@ -49,13 +76,14 @@ impl Camera {
     pub fn screen(&self, v: V) -> Pos2 {
         let p = self.view(v);
         self.rect.center()
-            + vec2(p.x, -p.y) * self.scale
+            + vec2(p.x * self.horizontal(), -p.y) * self.scale
             + vec2(0., self.offset * self.rect.height())
+            + self.pan
     }
     fn clip(&self, q: V) -> [f32; 3] {
         [
-            q.x * 2. * self.scale / self.rect.width(),
-            q.y * 2. * self.scale / self.rect.height() - 2. * self.offset,
+            (q.x * self.horizontal() * self.scale + self.pan.x) * 2. / self.rect.width(),
+            (q.y * self.scale - self.pan.y) * 2. / self.rect.height() - 2. * self.offset,
             -q.z,
         ]
     }
@@ -101,9 +129,10 @@ impl Spine {
 }
 pub struct Model {
     points: Vec<V>,
-    indices: Vec<u32>,
+    pub(crate) indices: Vec<u32>,
     neck_end: usize,
-    body_count: usize,
+    head_normals: Vec<V>,
+    pub(crate) body_count: usize,
 }
 impl Model {
     pub fn new() -> Self {
@@ -127,49 +156,30 @@ impl Model {
             .collect();
         let neck_end = points.len();
         let body_count = indices.len();
-        // A closed, faceless porcelain head with a small forward chin.
-        let rows = [
-            [-98., 0.2, 0.2, 46.],
-            [-88., 31., 42., 41.],
-            [-63., 52., 67., 23.],
-            [-15., 70., 96., 3.],
-            [32., 76., 104., -5.],
-            [75., 68., 93., -11.],
-            [102., 50., 66., -12.],
-            [117., 26., 35., -12.],
-            [122., 0.2, 0.2, -12.],
-        ];
-        for j in 0..=48 {
-            let k = (j / 6).min(7);
-            let t = j as f32 / 6. - k as f32;
-            let [y, w, d, z] = std::array::from_fn(|i| {
-                let a = rows[k][i];
-                let b = rows[k + 1][i];
-                let c = rows[k.saturating_sub(1)][i];
-                let e = rows[(k + 2).min(8)][i];
-                (a + (b - a) * t * t * (3. - 2. * t)
-                    + 0.45 * t * (1. - t) * ((1. - t) * (b - c) - t * (e - a)))
-                    * 0.001
-            });
-            let base = points.len() as u32;
-            for i in 0..64 {
-                let (s, c) = (i as f32 * std::f32::consts::TAU / 64.).sin_cos();
-                points.push(V::new(w * s, y, z + d * c));
-                if j > 0 {
-                    let a = base + i;
-                    let b = base + (i + 1) % 64;
-                    indices.extend([a - 64, b - 64, a, a, b - 64, b])
-                }
-            }
+        // Neutral sculpted mannequin head with precomputed local-space normals.
+        let data = include_bytes!("../assets/mannequin.bin");
+        let count = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+        let (mesh, triangles) = data[4..].split_at(count * 24);
+        let mut head_normals = Vec::with_capacity(count);
+        for row in mesh.chunks_exact(24) {
+            let f = |i: usize| f32::from_le_bytes(row[i..i + 4].try_into().unwrap());
+            points.push(V::new(f(0), f(4), f(8)));
+            head_normals.push(V::new(f(12), f(16), f(20)));
         }
+        indices.extend(
+            triangles
+                .chunks_exact(2)
+                .map(|pair| neck_end as u32 + u16::from_le_bytes([pair[0], pair[1]]) as u32),
+        );
         Self {
             points,
             indices,
             neck_end,
+            head_normals,
             body_count,
         }
     }
-    fn vertices(&self, p: &Pose, camera: &Camera) -> Vec<[f32; 8]> {
+    pub(crate) fn vertices(&self, p: &Pose, camera: &Camera) -> Vec<[f32; 8]> {
         let trunk = p.trunk.unwrap_or(V::Y * 0.5);
         let axis = trunk.normalize_or(V::Y);
         let torso = Quat::from_rotation_arc(V::Y, axis);
@@ -198,50 +208,45 @@ impl Model {
         let upper = inv * (-load.upper).normalize_or_zero();
         let low = lever_gain(load.lower);
         let high = lever_gain(load.upper);
-        let mut positions = Vec::with_capacity(self.points.len());
+        let mut positions = Vec::with_capacity(self.neck_end);
         let mut out = Vec::with_capacity(self.points.len());
-        for (i, &v) in self.points.iter().enumerate() {
+        for &v in &self.points[..self.neck_end] {
             let mut heat = 0.;
             let mut alpha = 1.;
-            let pos = if i >= self.neck_end {
-                neck + head * v
-            } else {
-                let y = v.y;
-                let x = v.x.abs();
-                if y > 0.005 && x < 0.112 && p.load.is_some() {
-                    let radial = V::new(v.x, 0., v.z + 0.009).normalize_or_zero();
-                    let facing = |dir| radial.dot(dir).max(0.).powf(1.35);
-                    let base = low * facing(lower) * (-((y - 0.063) / 0.047).powi(2)).exp();
-                    let top = high * facing(upper) * (-((y - 0.122) / 0.040).powi(2)).exp();
-                    heat = (base + top) * (1. - smooth(x, 0.045, 0.112)) * smooth(y, 0.005, 0.038);
-                } else if y <= 0.005 && p.trunk.is_some() {
-                    let radial = V::new(v.x, 0., v.z).normalize_or_zero();
-                    heat = 2.1
-                        * axis.x.hypot(axis.z)
-                        * (-((y + 0.32) / 0.13).powi(2)).exp()
-                        * radial.dot(back).max(0.).powf(1.4);
-                }
-                if p.trunk.is_none() {
-                    alpha = smooth(y, -0.145, -0.018);
-                }
-                let mut body = spine.transform(v.lerp(shrug * v, smooth(y, -0.30, -0.025)));
-                let weight = smooth(y, -0.012, 0.107) * (1. - smooth(x, 0.058, 0.145));
-                if weight > 0. {
-                    let (offset, q) = bend(root, tip, y / 0.2, neck.length());
-                    let pos = q * V::new(v.x, 0., v.z + 0.009)
-                        + offset
-                        + V::new(0., y * neck.length() / 0.2, -0.009);
-                    body = body.lerp(neck_rot * pos, weight);
-                }
-                body
-            };
-            let q = camera.view(pos);
+            let y = v.y;
+            let x = v.x.abs();
+            if y > 0.005 && x < 0.112 && p.load.is_some() {
+                let radial = V::new(v.x, 0., v.z + 0.009).normalize_or_zero();
+                let facing = |dir| radial.dot(dir).max(0.).powf(1.35);
+                let base = low * facing(lower) * (-((y - 0.063) / 0.047).powi(2)).exp();
+                let top = high * facing(upper) * (-((y - 0.122) / 0.040).powi(2)).exp();
+                heat = (base + top) * (1. - smooth(x, 0.045, 0.112)) * smooth(y, 0.005, 0.038);
+            } else if y <= 0.005 && p.trunk.is_some() {
+                let radial = V::new(v.x, 0., v.z).normalize_or_zero();
+                heat = 2.1
+                    * axis.x.hypot(axis.z)
+                    * (-((y + 0.32) / 0.13).powi(2)).exp()
+                    * radial.dot(back).max(0.).powf(1.4);
+            }
+            if p.trunk.is_none() {
+                alpha = smooth(y, -0.145, -0.018);
+            }
+            let mut body = spine.transform(v.lerp(shrug * v, smooth(y, -0.30, -0.025)));
+            let weight = smooth(y, -0.012, 0.107) * (1. - smooth(x, 0.058, 0.145));
+            if weight > 0. {
+                let (offset, q) = bend(root, tip, y / 0.2, neck.length());
+                let pos = q * V::new(v.x, 0., v.z + 0.009)
+                    + offset
+                    + V::new(0., y * neck.length() / 0.2, -0.009);
+                body = body.lerp(neck_rot * pos, weight);
+            }
+            let q = camera.view(body);
             positions.push(q);
-            let [x, y, z] = camera.clip(q);
-            out.push([x, y, z, 0., 0., 0., heat.min(1.), alpha]);
+            let [cx, cy, cz] = camera.clip(q);
+            out.push([cx, cy, cz, 0., 0., 0., heat.min(1.), alpha]);
         }
-        let mut normals = vec![V::ZERO; out.len()];
-        for t in self.indices.as_chunks::<3>().0 {
+        let mut normals = vec![V::ZERO; self.neck_end];
+        for t in self.indices[..self.body_count].as_chunks::<3>().0 {
             let [a, b, c] = t.map(|index| index as usize);
             let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
             normals[a] += n;
@@ -250,6 +255,15 @@ impl Model {
         }
         for (v, n) in out.iter_mut().zip(normals) {
             v[3..6].copy_from_slice(&n.normalize_or(V::Z).to_array())
+        }
+        if p.neck.is_some() {
+            let rot = camera.rot * head;
+            let center = camera.view(neck);
+            for (&v, &normal) in self.points[self.neck_end..].iter().zip(&self.head_normals) {
+                let [cx, cy, cz] = camera.clip(center + rot * v);
+                let n = rot * normal;
+                out.push([cx, cy, cz, n.x, n.y, n.z, 0., 1.]);
+            }
         }
         out
     }
@@ -262,7 +276,7 @@ pub struct Renderer {
     vertices: glow::Buffer,
     indices: glow::Buffer,
     bone_indices: glow::Buffer,
-    model: Model,
+    pub(crate) model: Model,
 }
 impl Renderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
@@ -281,13 +295,17 @@ impl Renderer {
                     glow::FRAGMENT_SHADER,
                     r#"#version 330 core
    in vec3 n; in vec2 k; out vec4 result;
+   uniform float u_dark;
    void main(){
      if(k.y<.01) discard;
      vec3 N=normalize(n);
      float key=dot(N,normalize(vec3(-.58,.85,.64)));
      float rim=pow(1.-abs(N.z),2.);
-     vec3 shade=mix(vec3(.48,.55,.63),vec3(.99,.995,1.),smoothstep(-.86,.98,key));
-     shade+=vec3(.06,.11,.12)*rim+.04*N.y;
+     vec3 lightShade=mix(vec3(.48,.55,.63),vec3(.99,.995,1.),smoothstep(-.86,.98,key))
+                    +vec3(.06,.11,.12)*rim+.04*N.y;
+     vec3 darkShade=mix(vec3(.24,.30,.40),vec3(.88,.92,.98),smoothstep(-.82,.96,key))
+                   +vec3(.12,.30,.38)*rim+.05*N.y;
+     vec3 shade=mix(lightShade,darkShade,u_dark);
      // Skin heat is [0,1]. Edge samples can extrapolate a little below zero.
      if(k.x< -0.5){
         vec3 bone=k.x> -1.5 ? vec3(.25,.77,.67) :
@@ -348,6 +366,7 @@ impl Renderer {
         cam: &Camera,
         chain: Option<&skeleton::Chain>,
         fade: f32,
+        dark: bool,
     ) {
         let render = self.clone();
         let mut data = self.model.vertices(pose, cam);
@@ -377,6 +396,8 @@ impl Renderer {
                 gl.depth_func(glow::LESS);
                 gl.clear(glow::DEPTH_BUFFER_BIT);
                 gl.use_program(Some(render.program));
+                let u_dark = gl.get_uniform_location(render.program, "u_dark");
+                gl.uniform_1_f32(u_dark.as_ref(), if dark { 1.0 } else { 0.0 });
                 gl.bind_vertex_array(Some(render.vao));
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(render.indices));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(render.vertices));

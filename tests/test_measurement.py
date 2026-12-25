@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace as Obj
 import numpy as np
 from analysis import KEYS, midpoint
-from capture import Smooth, refine_head, surface_mm, mesh_pitch, nose_pitch
+from capture import InferenceClock, Smooth, refine_head, surface_mm, mesh_pitch, nose_pitch
 from seated import Profile, back_outline
 
 
@@ -90,3 +90,10 @@ class Measurement(unittest.TestCase):
         self.assertTrue(0<s.apply({'x':[0]},30)['x'][0]<2)
         self.assertIsNone(s.apply({'x':None},50)['x'])
         self.assertEqual(s.apply({'x':[4]},60)['x'],[4])
+
+    def test_inference_clock_throttling(self):
+        clock = InferenceClock()
+        accepted_2hz = [t for t in range(0, 2000, 33) if clock.accept(t, 2)]
+        self.assertEqual(len(accepted_2hz), 4)
+        accepted_10hz = [t for t in range(2000, 3000, 33) if clock.accept(t, 10)]
+        self.assertTrue(9 <= len(accepted_10hz) <= 11)
